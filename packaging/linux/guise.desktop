@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Guise
+GenericName=Browser profile manager
+Comment=Isolated, persistent browser profiles, each with its own fingerprint and proxy
+Exec=guise
+Icon=guise
+Terminal=false
+Categories=Network;WebBrowser;Utility;
+Keywords=browser;profiles;privacy;proxy;fingerprint;
+StartupWMClass=guise

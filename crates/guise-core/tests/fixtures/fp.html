@@ -1,0 +1,80 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Guise fingerprint probe</title></head>
+<body>
+<p id="status">collecting…</p>
+<script>
+(async () => {
+  const params = new URLSearchParams(location.search);
+  const tag = params.get('p') || 'x';
+  const sha = async (data) => {
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    const h = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(h)).slice(0, 8).map((x) => x.toString(16).padStart(2, '0')).join('');
+  };
+  const r = {};
+  const safe = async (k, f) => { try { r[k] = await f(); } catch (e) { r[k] = 'ERR ' + e.message; } };
+  await safe('hw', () => navigator.hardwareConcurrency);
+  await safe('mem', () => navigator.deviceMemory);
+  await safe('webdriver', () => navigator.webdriver);
+  await safe('tz', () => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  await safe('locale', () => Intl.DateTimeFormat().resolvedOptions().locale);
+  await safe('langs', () => navigator.languages.join(','));
+  await safe('platform', () => navigator.platform);
+  await safe('ua', () => navigator.userAgent);
+  await safe('brands', () => navigator.userAgentData ? navigator.userAgentData.brands.map((b) => b.brand + '/' + b.version).join(',') : null);
+  await safe('ch_platform', () => navigator.userAgentData ? navigator.userAgentData.platform : null);
+  await safe('screen', () => [screen.width, screen.height, screen.availWidth, screen.availHeight, screen.colorDepth, outerWidth, outerHeight].join('x'));
+  const drawCanvas = () => {
+    const c = document.createElement('canvas'); c.width = 280; c.height = 60;
+    const x = c.getContext('2d');
+    x.textBaseline = 'top'; x.font = "16px Arial";
+    x.fillStyle = '#f60'; x.fillRect(110, 1, 62, 20);
+    x.fillStyle = '#069'; x.fillText('Guise fingerprint \u{1F603} 1.0', 2, 15);
+    x.fillStyle = 'rgba(102, 204, 0, 0.7)'; x.fillText('Guise fingerprint \u{1F603} 1.0', 4, 17);
+    x.beginPath(); x.arc(240, 30, 20, 0, Math.PI * 2); x.fillStyle = '#c3c'; x.fill();
+    return [c, x];
+  };
+  await safe('canvas', async () => { const [c] = drawCanvas(); return sha(c.toDataURL()); });
+  await safe('canvas_again', async () => { const [c] = drawCanvas(); return sha(c.toDataURL()); });
+  await safe('canvas_pixels', async () => { const [c, x] = drawCanvas(); return sha(new Uint8Array(x.getImageData(0, 0, c.width, c.height).data.buffer)); });
+  await safe('canvas_unchanged', async () => {
+    // Reading through toDataURL must not change what is drawn. Chrome itself rounds
+    // semi-transparent pixels differently after the first read-back, so warm both canvases up.
+    const [a, ax] = drawCanvas(); const [b, bx] = drawCanvas();
+    ax.getImageData(0, 0, 1, 1); bx.getImageData(0, 0, 1, 1);
+    a.toDataURL(); a.toDataURL('image/jpeg', 0.9);
+    const da = ax.getImageData(0, 0, a.width, a.height).data; const db = bx.getImageData(0, 0, b.width, b.height).data;
+    return da.every((v, i) => v === db[i]);
+  });
+  await safe('flat_fill_exact', () => {
+    const c = document.createElement('canvas'); c.width = 16; c.height = 16; const x = c.getContext('2d');
+    x.fillStyle = 'rgb(255,0,0)'; x.fillRect(0, 0, 16, 16);
+    const d = x.getImageData(0, 0, 16, 16).data; for (let i = 0; i < d.length; i += 4) if (d[i] !== 255 || d[i + 1] || d[i + 2] || d[i + 3] !== 255) return false; return true;
+  });
+  await safe('gpu', () => { const gl = document.createElement('canvas').getContext('webgl'); const e = gl.getExtension('WEBGL_debug_renderer_info'); return gl.getParameter(e.UNMASKED_VENDOR_WEBGL) + ' | ' + gl.getParameter(e.UNMASKED_RENDERER_WEBGL); });
+  await safe('webgl_pixels', async () => {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64; const gl = c.getContext('webgl', { preserveDrawingBuffer: true });
+    gl.clearColor(0.2, 0.4, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST); gl.scissor(10, 10, 20, 30); gl.clearColor(0.9, 0.1, 0.3, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    const px = new Uint8Array(64 * 64 * 4); gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, px); return sha(px);
+  });
+  await safe('audio', async () => {
+    const ctx = new OfflineAudioContext(1, 5000, 44100); const osc = ctx.createOscillator(); osc.type = 'triangle'; osc.frequency.value = 1000;
+    const comp = ctx.createDynamicsCompressor(); osc.connect(comp); comp.connect(ctx.destination); osc.start(0);
+    const buf = await ctx.startRendering(); const ch = buf.getChannelData(0); let s = 0; for (let i = 4500; i < 5000; i++) s += Math.abs(ch[i]); return s.toString();
+  });
+  await safe('native_getter', () => Function.prototype.toString.call(Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get));
+  await safe('native_method', () => CanvasRenderingContext2D.prototype.getImageData.toString() + ' / ' + Function.prototype.toString.toString());
+  await safe('getter_name', () => Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get.name);
+  await safe('illegal_invocation', () => { try { Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get.call({}); return 'no error'; } catch (e) { return e.constructor.name + ': ' + e.message + ' | stack-clean=' + !String(e.stack).includes('chrome-native-bindings'); } });
+  await safe('worker', () => new Promise((res) => {
+    const src = 'postMessage([navigator.hardwareConcurrency, navigator.deviceMemory, Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.languages.join(",")].join("|"))';
+    const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))); w.onmessage = (e) => res(e.data); setTimeout(() => res('timeout'), 4000);
+  }));
+  await safe('iframe_hw', () => { const f = document.createElement('iframe'); document.body.appendChild(f); return f.contentWindow.navigator.hardwareConcurrency; });
+  await safe('rect', () => { const s = document.createElement('span'); s.style.font = '17px Arial'; s.textContent = 'measure this text'; document.body.appendChild(s); return s.getBoundingClientRect().width; });
+  await safe('measure_text', () => { const x = document.createElement('canvas').getContext('2d'); x.font = '17px Arial'; return x.measureText('measure this text').width; });
+  document.getElementById('status').textContent = 'done';
+  await fetch('/report?p=' + encodeURIComponent(tag), { method: 'POST', body: JSON.stringify(r) });
+})();
+</script>
+</body></html>

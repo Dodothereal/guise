@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/fluid", "crates/guise-core", "crates/guise"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Dodothereal/guise"
+authors = ["Dodothereal"]
+rust-version = "1.89"
+
+[workspace.dependencies]
+fluid = { path = "crates/fluid" }
+guise-core = { path = "crates/guise-core" }
+egui = { version = "0.38", default-features = false }
+eframe = { version = "0.38", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54", default-features = false }
+fastrand = "2"
+base64 = "0.23"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+libc = "0.2"
+windows-sys = "0.61"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+debug = false
+incremental = false
+panic = "unwind"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

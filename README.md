@@ -1,0 +1,157 @@
+<p align="center">
+  <img src="assets/icon/icon-256.png" width="112" alt="Guise">
+</p>
+
+<h1 align="center">Guise</h1>
+
+<p align="center">
+  Run as many browsers as you need. Each one is isolated, keeps everything between sessions,<br>
+  has its own fingerprint and proxy, and can't be linked to the others.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Dodothereal/guise/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/Dodothereal/guise?label=download&color=ff9137"></a>
+  <a href="https://github.com/Dodothereal/guise/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Dodothereal/guise/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-informational">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-blue">
+</p>
+
+![Guise profiles, dark theme](docs/screenshots/profiles-dark.png)
+
+Guise is a fast, native profile manager for Chromium-based browsers, written in Rust. Click
+**Launch** and a real browser window opens: its own cookies, logins, history, extensions and
+storage, with its own device fingerprint, time zone, language and proxy. Close it and open it
+again tomorrow: the tabs, logins and extensions are all still there, like a normal browser.
+
+## Features
+
+- **Isolated profiles.** Every profile is a separate browser instance with its own data folder.
+  Nothing is shared: not cookies, storage, cache, HSTS state, service workers or extensions. Tabs
+  can't be dragged between profiles because they are separate processes.
+- **Persistent.** Profiles keep logins, cookies, history, bookmarks and extensions. Windows and
+  tabs come back where you left them (or open a new tab or chosen pages: your choice per profile).
+- **Extensions.** Install anything from the Chrome Web Store inside a profile; it stays with that
+  profile. Duplicate a profile to reuse a set of extensions with a fresh identity.
+- **A different device every time.** Each profile presents its own hardware (CPU cores, memory),
+  graphics card name, screen, and stable per-profile noise on canvas, WebGL, audio and text/element
+  measurements, so fingerprinting scripts compute a different, consistent ID per profile.
+- **Proxies done right.** HTTP, HTTPS, SOCKS4 and SOCKS5, with or without credentials, pasted in
+  any common format. Authenticated proxies run through a private local bridge, so the browser never
+  asks for a password and host names are resolved by the proxy (no DNS leaks). WebRTC is kept inside
+  the proxy. Time zone, languages and geolocation follow the proxy's location automatically.
+- **Built for many profiles.** Groups, tags, search, sorting, bulk create (with proxy lists spread
+  across profiles), bulk start with a concurrency limit, bulk proxy assignment, a command palette
+  (`⌘K`/`Ctrl+K`) and a virtualised table that stays smooth with thousands of profiles.
+- **Fast and light.** A native Rust app: about 0.2 s from launch to first frame, around 50 MB of
+  memory, and 0 % CPU while idle. Each running profile adds a ~4 MB supervisor process next to its
+  browser. Close the manager any time; your profiles keep running.
+- **Yours to shape.** Dark and light themes (or follow the system), seven accent colours, two
+  densities, interface scale from 80 % to 160 %, reduced motion, choice of columns, table or cards,
+  defaults for new profiles, per-profile browser, window size and command-line switches.
+- **Scriptable.** Everything the window does, the `guise` command does too.
+
+| | |
+| --- | --- |
+| ![Identity](docs/screenshots/editor-identity.png) | ![Light theme](docs/screenshots/profiles-light.png) |
+| ![Proxies](docs/screenshots/proxies-dark.png) | ![Settings](docs/screenshots/settings-light.png) |
+
+## Install
+
+Download the latest release for your system from the
+[Releases page](https://github.com/Dodothereal/guise/releases/latest):
+
+| System | File |
+| --- | --- |
+| macOS 11+ (Apple silicon and Intel) | `Guise-<version>-macos-universal.dmg` |
+| Windows 10/11 (x64) | `Guise-<version>-windows-x64-setup.exe` or the portable `.zip` |
+| Linux (x64) | `Guise-<version>-linux-x86_64.AppImage`, `.deb` or `.tar.gz` |
+
+Guise opens profiles in a Chromium-based browser that is already installed: **Google Chrome**,
+Chromium, Microsoft Edge or Brave. It finds them automatically; you can pick another one in
+Settings or per profile.
+
+> **macOS:** the app is signed ad hoc but not notarised. The first time, right-click Guise in
+> Applications and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/Guise.app`.
+>
+> **Windows:** SmartScreen may warn about an unrecognised app. Choose **More info → Run anyway**.
+
+## Using it
+
+1. Click **New profile**, give it a name, and optionally paste a proxy on the **Proxy** tab.
+2. Click **Launch**. A browser window opens with that profile's identity.
+3. Use it like any browser: sign in, install extensions, open tabs. Close the window when done.
+4. Launch it again later and everything is where you left it.
+
+Handy: double-click a row to start it, select rows to start, stop, group or delete many at once,
+right-click for more, and press `⌘K` / `Ctrl+K` to do anything from the keyboard.
+
+### Command line
+
+```text
+guise list [--json]                  list profiles
+guise create <name> [--proxy <url>] [--os windows|mac|linux] [--url <url>] [--group <name>]
+guise launch <name|id> [--url <url>]  start a profile, or open a page in it
+guise stop <name|id> | --all          stop profiles
+guise status [<name|id>]              show what is running
+guise tabs <name|id>                  list open tabs
+guise delete <name|id> --yes          delete a profile and its data
+guise doctor                          check browsers and settings
+guise demo --data-dir /tmp/demo       sample data to look around
+```
+
+Every command accepts `--data-dir <path>` (or the `GUISE_DATA_DIR` environment variable).
+
+## What sites can and can't see
+
+Guise changes what a site can measure so that two profiles look like two different people on two
+different devices. In plain terms:
+
+- **Separate:** cookies, local storage, IndexedDB, cache, service workers, HSTS, logins, extensions,
+  media device IDs, canvas, WebGL and audio output, element and text measurements, CPU core count,
+  memory, graphics card name, and (with proxies) IP address, time zone, language and location.
+- **Shared with this computer** (as for any normal browser): installed fonts, the real screen size
+  unless you choose a custom one, the GPU's capabilities, and the browser's version. These are
+  common to millions of people with the same machine, so they don't single you out, but a site that
+  sees two profiles **from the same IP address** has more to go on. Use a proxy per profile for
+  accounts that must never be linked.
+- **Claiming another operating system** is possible but imperfect in any standard browser (fonts and
+  the very first request of some new tabs still come from the real system). The default, "This
+  computer", is the strongest disguise.
+
+The details are in [docs/FINGERPRINTING.md](docs/FINGERPRINTING.md).
+
+## How it works
+
+Guise is a manager plus one tiny supervisor process per running profile. The supervisor starts the
+browser with its own data folder and talks to it over the DevTools *pipe* (no network port is ever
+opened, so neither websites nor other programs can find or use it). Every page, frame and worker is
+paused at creation until the profile's identity script and settings are in place, so not even the
+first line of a site's code sees the real values. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Building from source
+
+Requires Rust 1.89 or newer.
+
+```bash
+git clone https://github.com/Dodothereal/guise && cd guise
+cargo run --release            # the manager
+cargo test --workspace         # unit and integration tests
+GUISE_E2E=1 cargo test -p guise-core --test e2e -- --nocapture   # drives a real Chrome
+```
+
+On Linux install the windowing libraries first:
+`sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev`.
+
+`GUISE_SCREENSHOT=out.png GUISE_SCREEN=editor:identity GUISE_THEME=light cargo run` renders any
+screen to a PNG and exits; it's how the screenshots above were made.
+
+## Credits
+
+The interface follows the **Fluid** design system: its tokens, motion curves and springs, icons
+and type (Instrument Sans, Bricolage Grotesque, Geist Mono and Instrument Serif, all under the SIL
+Open Font License). Built with [egui](https://github.com/emilk/egui), [tokio](https://tokio.rs) and
+[rustls](https://github.com/rustls/rustls).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

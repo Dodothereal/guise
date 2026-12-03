@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format and lints
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Linux libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev libgl1-mesa-dri xvfb
+          # Let Chromium use its sandbox on Ubuntu 24.04 runners.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit and integration tests
+        run: cargo test --workspace
+      - name: End to end with a real browser (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1440x900x24" env GUISE_E2E=1 cargo test -p guise-core --test e2e -- --nocapture
+      - name: End to end with a real browser
+        if: runner.os != 'Linux'
+        shell: bash
+        run: GUISE_E2E=1 cargo test -p guise-core --test e2e -- --nocapture
+      - name: Build the app
+        run: cargo build -p guise
+      - name: GUI smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          ./target/debug/guise demo --data-dir demo
+          xvfb-run -a -s "-screen 0 1440x900x24" env GUISE_SCREENSHOT=screen-linux.png GUISE_SCREEN=profiles ./target/debug/guise --data-dir demo
+          test -s screen-linux.png
+      - name: GUI smoke test
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          ./target/debug/guise demo --data-dir demo
+          GUISE_SCREENSHOT=screen-${{ runner.os }}.png GUISE_SCREEN=profiles ./target/debug/guise --data-dir demo || true
+          ls -la screen-*.png || echo "no screenshot (no desktop session)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-${{ matrix.os }}
+          path: screen-*.png
+          if-no-files-found: ignore
