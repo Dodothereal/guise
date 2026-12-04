@@ -232,84 +232,105 @@ fn welcome(app: &mut App, ui: &mut Ui) {
 }
 
 fn toolbar(app: &mut App, ui: &mut Ui) {
-    let p = pal();
     if !app.selection.is_empty() {
         bulk_bar(app, ui);
         return;
     }
     let running = app.profiles.iter().filter(|x| (app.group_filter.is_none() || x.group == app.group_filter) && app.is_live(&x.id)).count();
     let total = app.profiles.iter().filter(|x| app.group_filter.is_none() || x.group == app.group_filter).count();
+    let chips = [(StatusFilter::All, "All", total), (StatusFilter::Running, "Running", running), (StatusFilter::Stopped, "Stopped", total - running)];
+    let gap = ui.spacing().item_spacing.x;
+    let chips_w: f32 = chips.iter().map(|(f, l, c)| w::chip_width(ui, l, Some(*c), app.status_filter == *f) + space::S1 + gap).sum();
+    let controls_w = 150.0 + 62.0 + (height::MD - 4.0) + space::S2 * 2.0 + gap * 4.0;
+    let avail = ui.available_width();
+    // One row when everything fits; otherwise the filter chips move to a second row.
+    let one_row = avail >= 240.0 + space::S3 + chips_w + space::S4 + controls_w;
+    let search_w = if one_row { (avail * 0.3).clamp(240.0, 320.0) } else { (avail - controls_w - space::S4).max(160.0) };
     ui.horizontal(|ui| {
         ui.set_height(height::MD);
-        let search_w = (ui.available_width() * 0.3).clamp(200.0, 320.0);
-        let before = app.search.clone();
-        let out =
-            Field::new(&mut app.search).hint("Search profiles").icon("search").width(search_w).id(Id::unique("profile-search")).limit(200).show(ui);
-        if app.focus_search {
-            out.response.request_focus();
-            app.focus_search = false;
+        search_field(app, ui, search_w);
+        if one_row {
+            ui.add_space(space::S3);
+            filter_chips(app, ui, &chips);
         }
-        if app.search != before {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| view_controls(app, ui));
+    });
+    if !one_row {
+        ui.add_space(space::S2);
+        ui.horizontal(|ui| {
+            ui.set_height(height::SM);
+            filter_chips(app, ui, &chips);
+        });
+    }
+}
+
+fn search_field(app: &mut App, ui: &mut Ui, width: f32) {
+    let before = app.search.clone();
+    let out = Field::new(&mut app.search).hint("Search profiles").icon("search").width(width).id(Id::unique("profile-search")).limit(200).show(ui);
+    if app.focus_search {
+        out.response.request_focus();
+        app.focus_search = false;
+    }
+    if app.search != before {
+        app.touch();
+    }
+}
+
+fn filter_chips(app: &mut App, ui: &mut Ui, chips: &[(StatusFilter, &str, usize)]) {
+    for (f, label, count) in chips {
+        if w::chip(ui, label, app.status_filter == *f, Some(*count)).clicked() {
+            app.status_filter = *f;
             app.touch();
         }
-        ui.add_space(space::S3);
-        for (f, label, count) in
-            [(StatusFilter::All, "All", total), (StatusFilter::Running, "Running", running), (StatusFilter::Stopped, "Stopped", total - running)]
-        {
-            if w::chip(ui, label, app.status_filter == f, Some(count)).clicked() {
-                app.status_filter = f;
-                app.touch();
+        ui.add_space(space::S1);
+    }
+}
+
+fn view_controls(app: &mut App, ui: &mut Ui) {
+    let cols = w::icon_button_sized(ui, "sliders", "Columns", height::MD - 4.0, false);
+    w::menu(ui, Id::unique("columns-menu"), &cols, 210.0, |ui| {
+        let c = &mut app.settings.columns;
+        let mut changed = false;
+        for (label, v) in [
+            ("Status", &mut c.status),
+            ("Group", &mut c.group),
+            ("Proxy", &mut c.proxy),
+            ("Identity", &mut c.identity),
+            ("Tags", &mut c.tags),
+            ("Last opened", &mut c.last_opened),
+            ("Created", &mut c.created),
+        ] {
+            if menu_row(ui, None, label, None, Some(*v), false, Tone::Neutral).clicked() {
+                *v = !*v;
+                changed = true;
             }
-            ui.add_space(space::S1);
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let cols = w::icon_button_sized(ui, "sliders", "Columns", height::MD - 4.0, false);
-            w::menu(ui, Id::unique("columns-menu"), &cols, 210.0, |ui| {
-                let c = &mut app.settings.columns;
-                let mut changed = false;
-                for (label, v) in [
-                    ("Status", &mut c.status),
-                    ("Group", &mut c.group),
-                    ("Proxy", &mut c.proxy),
-                    ("Identity", &mut c.identity),
-                    ("Tags", &mut c.tags),
-                    ("Last opened", &mut c.last_opened),
-                    ("Created", &mut c.created),
-                ] {
-                    if menu_row(ui, None, label, None, Some(*v), false, Tone::Neutral).clicked() {
-                        *v = !*v;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    app.save_settings();
-                    w::popup_set(ui.ctx(), Id::unique("columns-menu"), true);
-                }
-            });
-            ui.add_space(space::S2);
-            let mut layout = app.settings.layout;
-            if w::segmented_ex(ui, "layout", &mut layout, &[(ProfilesLayout::Table, ""), (ProfilesLayout::Grid, "")], Some(&["list", "grid"]), false)
-                .changed()
-            {
-                app.settings.layout = layout;
-                app.save_settings();
-            }
-            ui.add_space(space::S2);
-            let mut sort = app.settings.sort;
-            let options = vec![
-                (SortKey::LastOpened, "Last opened".to_string()),
-                (SortKey::Name, "Name".to_string()),
-                (SortKey::Created, "Date created".to_string()),
-                (SortKey::Status, "Running first".to_string()),
-            ];
-            if w::select(ui, "sort", &mut sort, &options, 150.0).changed() {
-                app.settings.sort = sort;
-                app.settings.sort_desc = !matches!(sort, SortKey::Name);
-                app.save_settings();
-            }
-            let _ = p;
-        });
+        if changed {
+            app.save_settings();
+            w::popup_set(ui.ctx(), Id::unique("columns-menu"), true);
+        }
     });
+    ui.add_space(space::S2);
+    let mut layout = app.settings.layout;
+    if w::segmented_ex(ui, "layout", &mut layout, &[(ProfilesLayout::Table, ""), (ProfilesLayout::Grid, "")], Some(&["list", "grid"]), false)
+        .changed()
+    {
+        app.settings.layout = layout;
+        app.save_settings();
+    }
+    ui.add_space(space::S2);
+    let mut sort = app.settings.sort;
+    let options = vec![
+        (SortKey::LastOpened, "Last opened".to_string()),
+        (SortKey::Name, "Name".to_string()),
+        (SortKey::Created, "Date created".to_string()),
+        (SortKey::Status, "Running first".to_string()),
+    ];
+    if w::select(ui, "sort", &mut sort, &options, 150.0).changed() {
+        app.settings.sort = sort;
+        app.settings.sort_desc = !matches!(sort, SortKey::Name);
+        app.save_settings();
+    }
 }
 
 fn bulk_bar(app: &mut App, ui: &mut Ui) {
@@ -318,8 +339,12 @@ fn bulk_bar(app: &mut App, ui: &mut Ui) {
     let n = ids.len();
     let any_live = ids.iter().any(|i| app.is_live(i));
     let any_stopped = ids.iter().any(|i| !app.is_live(i));
+    // Narrow windows get icon-only actions (with tooltips) so the bar never overflows.
+    let compact = ui.available_width() < 980.0;
+    let label = |text: &'static str| if compact { "" } else { text };
+    let width = ui.available_width();
     egui::Frame::new().fill(p.accent_soft).corner_radius(cr(radius::R2)).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+        ui.set_width(width - 12.0);
         ui.horizontal(|ui| {
             ui.set_height(height::MD - 8.0);
             if w::icon_button(ui, "x", "Clear selection").clicked() {
@@ -327,15 +352,19 @@ fn bulk_bar(app: &mut App, ui: &mut Ui) {
             }
             w::label(ui, format!("{n} selected"), theme::medium(font_size::MD), p.text);
             ui.add_space(space::S4);
-            if ui.add(Button::new("Launch").icon("play").small().enabled(any_stopped)).clicked() {
+            if ui.add(Button::new(label("Launch")).icon("play").small().enabled(any_stopped)).on_hover_text("Launch").clicked() {
                 app.launch_many(ids.clone());
             }
-            if ui.add(Button::new("Stop").icon("power").small().enabled(any_live)).clicked() {
+            if ui.add(Button::new(label("Stop")).icon("power").small().enabled(any_live)).on_hover_text("Stop").clicked() {
                 for id in &ids {
                     app.stop(id);
                 }
             }
-            let group_btn = ui.add(Button::new("Move to group").icon("folder").trailing("chevron-down").small());
+            let group_btn = if compact {
+                ui.add(Button::new("").icon("folder").small()).on_hover_text("Move to group")
+            } else {
+                ui.add(Button::new("Move to group").icon("folder").trailing("chevron-down").small())
+            };
             let menu_id = Id::unique("bulk-group-menu");
             w::menu(ui, menu_id, &group_btn, 220.0, |ui| {
                 if menu_row(ui, None, "No group", None, None, false, Tone::Neutral).clicked() {
@@ -352,14 +381,14 @@ fn bulk_bar(app: &mut App, ui: &mut Ui) {
                     app.dialog = Some(Dialog::new_group(app, Some(group_btn.rect), ids.clone()));
                 }
             });
-            if ui.add(Button::new("Assign proxies").icon("globe").small()).clicked() {
+            if ui.add(Button::new(label("Assign proxies")).icon("globe").small()).on_hover_text("Assign proxies").clicked() {
                 app.dialog = Some(Dialog::assign_proxies(ids.clone()));
             }
-            if ui.add(Button::new("Open a page").icon("external").small()).clicked() {
+            if ui.add(Button::new(label("Open a page")).icon("external").small()).on_hover_text("Open a page in each").clicked() {
                 app.dialog = Some(Dialog::OpenPage { ids: ids.clone(), url: String::new() });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let del = ui.add(Button::danger("Delete").icon("trash").small());
+                let del = ui.add(Button::danger(label("Delete")).icon("trash").small()).on_hover_text("Delete");
                 if del.clicked() {
                     app.dialog = Some(Dialog::ConfirmDelete { ids: ids.clone(), origin: Some(del.rect) });
                 }
@@ -438,7 +467,7 @@ fn table(app: &mut App, ui: &mut Ui, indices: &[usize]) {
     let p = pal();
     let row_h = app.metrics.row;
     let avail = ui.available_rect_before_wrap();
-    let card = Rect::from_min_max(avail.min, pos2(avail.right(), avail.bottom()));
+    let card = Rect::from_min_max(avail.min, pos2(ui.max_rect().right(), ui.max_rect().bottom()));
     ui.painter().rect(card, cr(radius::R3), p.surface1, Stroke::new(1.0, p.line), StrokeKind::Inside);
     let inner = card.shrink2(vec2(space::S2, 0.0));
     let cols = columns(app, inner.width());
@@ -944,6 +973,7 @@ fn apply(app: &mut App, ui: &mut Ui, a: RowAction) {
 fn grid(app: &mut App, ui: &mut Ui, indices: &[usize]) {
     let p = pal();
     let avail = ui.available_rect_before_wrap();
+    let avail = Rect::from_min_max(avail.min, pos2(ui.max_rect().right(), ui.max_rect().bottom()));
     let min_w = 268.0;
     let gap = space::S3;
     let cols = ((avail.width() + gap) / (min_w + gap)).floor().max(1.0) as usize;

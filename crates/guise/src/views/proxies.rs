@@ -105,22 +105,25 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .collect();
 
     let avail = ui.available_rect_before_wrap();
+    let avail = Rect::from_min_max(avail.min, pos2(ui.max_rect().right(), ui.max_rect().bottom()));
     ui.painter().rect(avail, cr(radius::R3), p.surface1, Stroke::new(1.0, p.line), StrokeKind::Inside);
     let inner = avail.shrink2(vec2(space::S2, 0.0));
-    let wide = inner.width() > 860.0;
+    // Columns give way from the right as the window narrows.
+    let w_ = inner.width();
     let cols: Vec<(&str, f32)> = {
-        let mut v = vec![
-            ("Proxy", 0.0),
-            ("Type", 86.0),
-            ("Location", 190.0),
-            ("Exit IP", if wide { 150.0 } else { 0.0 }),
-            ("Speed", 92.0),
-            ("Used by", 90.0),
-            ("", 132.0),
-        ];
-        v.retain(|(n, w)| !(*n == "Exit IP" && *w == 0.0));
+        let mut v: Vec<(&str, f32)> = vec![("Proxy", 0.0), ("Type", 86.0), ("Location", if w_ > 900.0 { 190.0 } else { 150.0 })];
+        if w_ > 1040.0 {
+            v.push(("Exit IP", 150.0));
+        }
+        if w_ > 680.0 {
+            v.push(("Speed", 92.0));
+        }
+        if w_ > 800.0 {
+            v.push(("Used by", 90.0));
+        }
+        v.push(("", 132.0));
         let fixed: f32 = v.iter().map(|(_, w)| *w).sum();
-        let flex = (inner.width() - fixed).max(180.0);
+        let flex = (w_ - fixed).max(160.0);
         v.iter_mut().for_each(|(_, w)| {
             if *w == 0.0 {
                 *w = flex;

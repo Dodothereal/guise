@@ -78,7 +78,14 @@ fn run_gui(data: DataDir) -> i32 {
         }
     };
     let settings = store.load_settings();
-    let (w, h) = settings.window_size.unwrap_or((1240.0, 780.0));
+    let mut size = settings.window_size.unwrap_or((1240.0, 780.0));
+    // Screenshot reviews can ask for a window size: GUISE_SIZE=1024x680.
+    if let Some((a, b)) = std::env::var("GUISE_SIZE").ok().as_deref().and_then(|s| s.split_once('x'))
+        && let (Ok(a), Ok(b)) = (a.parse::<f32>(), b.parse::<f32>())
+    {
+        size = (a, b);
+    }
+    let (w, h) = size;
     let mut viewport =
         egui::ViewportBuilder::default().with_title("Guise").with_app_id("guise").with_inner_size([w, h]).with_min_inner_size([720.0, 520.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/icon-256.png")) {

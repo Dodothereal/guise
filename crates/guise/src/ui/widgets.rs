@@ -833,6 +833,13 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool, count: Option<usize>) -> Re
     res
 }
 
+/// The width `chip` will take, for laying out toolbars before drawing them.
+pub fn chip_width(ui: &Ui, text: &str, count: Option<usize>, selected: bool) -> f32 {
+    let tw = text_width(ui, text, &theme::medium(font_size::SM));
+    let cw = count.map(|c| text_width(ui, &c.to_string(), &theme::mono(font_size::XS)) + space::S2).unwrap_or(0.0);
+    tw + cw + if selected { 14.0 } else { 0.0 } + space::S3 * 2.0
+}
+
 /// A removable tag: the text and a small cross.
 pub fn tag_chip(ui: &mut Ui, text: &str) -> Response {
     let p = pal();
