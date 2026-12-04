@@ -24,6 +24,7 @@
   await safe('brands', () => navigator.userAgentData ? navigator.userAgentData.brands.map((b) => b.brand + '/' + b.version).join(',') : null);
   await safe('ch_platform', () => navigator.userAgentData ? navigator.userAgentData.platform : null);
   await safe('screen', () => [screen.width, screen.height, screen.availWidth, screen.availHeight, screen.colorDepth, outerWidth, outerHeight].join('x'));
+  await safe('screen_css', () => matchMedia(`(device-width: ${screen.width}px) and (device-height: ${screen.height}px)`).matches);
   const drawCanvas = () => {
     const c = document.createElement('canvas'); c.width = 280; c.height = 60;
     const x = c.getContext('2d');

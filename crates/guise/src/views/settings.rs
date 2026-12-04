@@ -349,7 +349,7 @@ fn new_profiles(app: &mut App, ui: &mut Ui) {
         ui,
         &mut d.randomize_screen,
         "Give each profile its own screen size",
-        "Off keeps this computer's screen, which is the most natural.",
+        "A common size at least as large as this computer's screen, so windows always fit. CSS media queries agree with it.",
     );
     w::switch_row(ui, &mut d.do_not_track, "Send Do Not Track", "");
     group(ui, "Location");

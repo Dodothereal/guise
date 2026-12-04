@@ -150,6 +150,10 @@ fn identity_end_to_end() {
     let mut a = profile("Alpha", server.url("alpha"), 0x1234_5678_9abc_def0, 6);
     a.fingerprint.timezone = TimezoneSetting::Custom("America/Sao_Paulo".into());
     a.fingerprint.locale = LocaleSetting::Custom(vec!["fr-FR".into()]);
+    // A screen of its own, picked against a recorded 1280x800 display.
+    a.fingerprint.screen = ScreenSetting::Auto;
+    st.save_host(&HostInfo { screen_width: 1280, screen_height: 800, ..Default::default() }).unwrap();
+    let want = fingerprint::pick_screen(a.fingerprint.seed, a.fingerprint.os, (1280, 800));
     let b = profile("Beta", server.url("beta"), 0x0fed_cba9_8765_4321, 12);
     st.save_profile(&a).unwrap();
     st.save_profile(&b).unwrap();
@@ -168,6 +172,9 @@ fn identity_end_to_end() {
     assert_eq!(rb["hw"], 12);
     assert_eq!(ra["mem"], 4);
     assert_eq!(ra["webdriver"], false);
+    assert!(s(&ra, "screen").starts_with(&format!("{}x{}x", want.0, want.1)), "screen: {} (want {want:?})", s(&ra, "screen"));
+    assert_eq!(ra["screen_css"], true, "CSS media queries agree with the screen");
+    assert_eq!(rb["screen_css"], true);
     assert_eq!(s(&ra, "tz"), "America/Sao_Paulo");
     assert!(s(&ra, "langs").starts_with("fr-FR"), "languages: {}", s(&ra, "langs"));
     assert_eq!(s(&ra, "locale"), "fr-FR");

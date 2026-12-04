@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- Each new profile reports a screen of its own: a common size at least as large as this computer's
+  (so windows always fit), set in the browser itself so CSS media queries agree. Before, every
+  profile reported this computer's screen. "This computer's" and custom sizes stay available per
+  profile.
+
 ## 0.2.1
 
 ### Privacy

@@ -48,13 +48,8 @@ pub fn random_seed() -> u64 {
 pub fn generate(seed: u64, d: &NewProfileDefaults) -> Fingerprint {
     let os = d.os;
     let resolved = os.resolve();
-    let screen = if d.randomize_screen {
-        let list = screen_presets(resolved);
-        let (w, h) = list[SeedRng::new(seed, "screen").below(list.len())];
-        ScreenSetting::Custom { width: w, height: h }
-    } else {
-        ScreenSetting::Real
-    };
+    let _ = resolved;
+    let screen = if d.randomize_screen { ScreenSetting::Auto } else { ScreenSetting::Real };
     let platform_version = if os == OsChoice::Host {
         String::new()
     } else {
@@ -86,9 +81,55 @@ pub fn generate(seed: u64, d: &NewProfileDefaults) -> Fingerprint {
 /// Common logical screen sizes per OS.
 pub fn screen_presets(os: OsChoice) -> &'static [(u32, u32)] {
     match os.resolve() {
-        OsChoice::Mac => &[(1440, 900), (1470, 956), (1512, 982), (1680, 1050), (1728, 1117), (1800, 1169), (1920, 1080), (2560, 1440)],
-        OsChoice::Windows => &[(1920, 1080), (1366, 768), (1536, 864), (1440, 900), (1600, 900), (2560, 1440), (1280, 720), (1920, 1200)],
-        _ => &[(1920, 1080), (1366, 768), (2560, 1440), (1600, 900), (1920, 1200), (1440, 900)],
+        OsChoice::Mac => &[
+            (1440, 900),
+            (1470, 956),
+            (1512, 982),
+            (1680, 1050),
+            (1728, 1117),
+            (1800, 1169),
+            (1920, 1080),
+            (1920, 1200),
+            (2048, 1152),
+            (2240, 1260),
+            (2560, 1440),
+            (2560, 1600),
+            (3008, 1692),
+        ],
+        OsChoice::Windows => &[
+            (1366, 768),
+            (1280, 720),
+            (1536, 864),
+            (1440, 900),
+            (1600, 900),
+            (1680, 1050),
+            (1920, 1080),
+            (1920, 1200),
+            (2560, 1080),
+            (2560, 1440),
+            (3440, 1440),
+            (3840, 2160),
+        ],
+        _ => &[(1366, 768), (1440, 900), (1600, 900), (1920, 1080), (1920, 1200), (2560, 1080), (2560, 1440), (3440, 1440), (3840, 2160)],
+    }
+}
+
+/// A screen of the profile's own: a common size for its system at least as large as this
+/// computer's `host` screen (so that a window never measures larger than its screen).
+pub fn pick_screen(seed: u64, os: OsChoice, host: (u32, u32)) -> (u32, u32) {
+    let fits: Vec<(u32, u32)> = screen_presets(os).iter().copied().filter(|(w, h)| *w >= host.0 && *h >= host.1).collect();
+    if fits.is_empty() {
+        return host;
+    }
+    fits[SeedRng::new(seed, "screen").below(fits.len())]
+}
+
+/// The screen a profile reports, if not this computer's: `None` keeps the real one.
+pub fn resolve_screen(fp: &Fingerprint, host: &HostFacts) -> Option<(u32, u32)> {
+    match fp.screen {
+        ScreenSetting::Real => None,
+        ScreenSetting::Custom { width, height } => Some((width, height)),
+        ScreenSetting::Auto => host.screen.map(|s| pick_screen(fp.seed, fp.os, s)),
     }
 }
 
@@ -101,6 +142,8 @@ pub struct HostFacts {
     pub memory_gb: f32,
     /// The browser's major version (0 if unknown).
     pub browser_major: u32,
+    /// This computer's screen in logical pixels, once the manager has seen it.
+    pub screen: Option<(u32, u32)>,
 }
 
 impl HostFacts {
@@ -110,7 +153,14 @@ impl HostFacts {
             renderer: renderer.map(str::trim).filter(|r| !r.is_empty()).map(str::to_string),
             memory_gb: chrome_device_memory(crate::util::physical_memory_mb(), browser_major),
             browser_major,
+            screen: None,
         }
+    }
+
+    /// The same, with this computer's screen as recorded in `host.json`.
+    pub fn with_screen(mut self, width: u32, height: u32) -> Self {
+        self.screen = (width > 0 && height > 0).then_some((width, height));
+        self
     }
 }
 
@@ -378,24 +428,16 @@ impl PayloadConfig {
     pub fn build(fp: &Fingerprint, host: &HostFacts, ua: Option<String>) -> Self {
         let os = fp.os.resolve();
         let hw = resolve_hardware(fp, host);
-        let screen = match &fp.screen {
-            ScreenSetting::Real => None,
-            ScreenSetting::Custom { width, height } => {
-                // Leave room for the dock or task bar the way real systems do.
-                let reserved = match os {
-                    OsChoice::Windows => 48,
-                    OsChoice::Mac => 25 + 70,
-                    _ => 32,
-                };
-                Some(ScreenCfg {
-                    w: *width,
-                    h: *height,
-                    aw: *width,
-                    ah: height.saturating_sub(reserved),
-                    depth: if os == OsChoice::Mac { 30 } else { 24 },
-                })
-            }
-        };
+        // The size itself is set natively (see the supervisor); the script supplies the room left
+        // by the dock or task bar, the way real systems report it.
+        let screen = resolve_screen(fp, host).map(|(width, height)| {
+            let reserved = match os {
+                OsChoice::Windows => 48,
+                OsChoice::Mac => 25 + 70,
+                _ => 32,
+            };
+            ScreenCfg { w: width, h: height, aw: width, ah: height.saturating_sub(reserved), depth: if os == OsChoice::Mac { 30 } else { 24 } }
+        });
         PayloadConfig {
             // Mix before narrowing so related 64-bit seeds can't fold onto the same value.
             seed: (mix64(fp.seed ^ 0x6775_6973_6521) & 0xffff_ffff) as u32,
@@ -441,7 +483,7 @@ pub fn summary(fp: &Fingerprint, host: &HostFacts) -> String {
     if let Some(m) = hw.memory {
         parts.push(format!("{m} GB"));
     }
-    if let ScreenSetting::Custom { width, height } = fp.screen {
+    if let Some((width, height)) = resolve_screen(fp, host) {
         parts.push(format!("{width}×{height}"));
     }
     if let Some((_, renderer)) = &hw.webgl {
@@ -466,7 +508,12 @@ mod tests {
     use super::*;
 
     fn mac_host(memory_gb: f32) -> HostFacts {
-        HostFacts { renderer: Some("ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)".into()), memory_gb, browser_major: 158 }
+        HostFacts {
+            renderer: Some("ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)".into()),
+            memory_gb,
+            browser_major: 158,
+            screen: None,
+        }
     }
 
     #[test]
@@ -474,7 +521,19 @@ mod tests {
         let d = NewProfileDefaults::default();
         assert_eq!(generate(42, &d), generate(42, &d));
         let with_screen = NewProfileDefaults { randomize_screen: true, ..d.clone() };
-        assert!(matches!(generate(7, &with_screen).screen, ScreenSetting::Custom { .. }));
+        assert!(matches!(generate(7, &with_screen).screen, ScreenSetting::Auto));
+        // An automatic screen is never smaller than this computer's, and profiles differ.
+        let host = HostFacts::default().with_screen(1512, 982);
+        let mut seen = std::collections::HashSet::new();
+        for s in 0..60u64 {
+            let mut fp = generate(s, &with_screen);
+            fp.os = OsChoice::Mac;
+            let (w, h) = resolve_screen(&fp, &host).unwrap();
+            assert!(w >= 1512 && h >= 982, "{w}x{h}");
+            seen.insert((w, h));
+        }
+        assert!(seen.len() >= 6, "{seen:?}");
+        assert_eq!(resolve_screen(&generate(1, &with_screen), &HostFacts::default()), None, "unknown host screen: the real one");
         let mut seen = std::collections::HashSet::new();
         for s in 0..300u64 {
             let mut fp = generate(s, &d);

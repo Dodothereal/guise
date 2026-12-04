@@ -202,14 +202,11 @@ if (isWindow && cfg.screen) {
     const S = cfg.screen;
     const sp = G.Screen && G.Screen.prototype;
     const top = S.h - S.ah > 60 ? 25 : 0;
-    patchGetter(sp, 'width', () => S.w);
-    patchGetter(sp, 'height', () => S.h);
+    // Width and height are set natively (CSS media queries agree); the usable area is set here.
     patchGetter(sp, 'availWidth', () => S.aw);
     patchGetter(sp, 'availHeight', () => S.ah);
     patchGetter(sp, 'availLeft', () => 0);
     patchGetter(sp, 'availTop', () => top);
-    patchGetter(sp, 'colorDepth', () => S.depth);
-    patchGetter(sp, 'pixelDepth', () => S.depth);
     // A window never extends past the screen it is on.
     const outerW = getterOf(G, 'outerWidth');
     const outerH = getterOf(G, 'outerHeight');

@@ -83,7 +83,7 @@ pub fn build(profile: &Profile, settings: &Settings, program: &Path, user_data_d
         // own, so profiles don't all measure the same. Later the browser remembers its windows.
         let (w, h) = match fp.screen {
             ScreenSetting::Custom { width, height } => ((width as f32 * 0.82) as u32, (height as f32 * 0.84) as u32),
-            ScreenSetting::Real => crate::fingerprint::first_window_size(fp.seed),
+            ScreenSetting::Real | ScreenSetting::Auto => crate::fingerprint::first_window_size(fp.seed),
         };
         args.push(format!("--window-size={w},{h}"));
     }

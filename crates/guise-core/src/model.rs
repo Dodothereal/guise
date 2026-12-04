@@ -336,6 +336,9 @@ pub enum ScreenSetting {
     /// The real screen of this computer.
     #[default]
     Real,
+    /// A screen of the profile's own: a common size at least as large as this computer's, so that
+    /// windows always fit. Applied natively, so CSS media queries agree with it.
+    Auto,
     Custom {
         width: u32,
         height: u32,
@@ -638,7 +641,7 @@ impl Default for NewProfileDefaults {
             webgl_noise: true,
             audio_noise: true,
             rects_noise: false,
-            randomize_screen: false,
+            randomize_screen: true,
             webrtc: WebRtcPolicy::Auto,
             ui_language: false,
             do_not_track: false,

@@ -114,12 +114,12 @@ Guise changes what a site can measure so that two profiles look like two differe
 different devices. In plain terms:
 
 - **Separate:** cookies, local storage, IndexedDB, cache, service workers, HSTS, logins, extensions,
-  media device IDs, canvas, WebGL and audio output, CPU core count, graphics card name, window size,
+  media device IDs, canvas, WebGL, WebGPU and audio output, CPU core count, graphics card name, screen
+  and window size,
   and (with proxies) IP address, time zone, language and location. The hardware a profile presents
   is a real machine: its core count is one its graphics model ships with.
 - **Shared with this computer** (as for any normal browser): installed fonts, the memory size, the
-  real screen size unless you choose a custom one, the GPU's capabilities, and the browser's
-  version. These are common to millions of people with the same machine, so they don't single you
+  GPU's capabilities, and the browser's version. These are common to millions of people with the same machine, so they don't single you
   out, but a site that sees two profiles **from the same IP address** has more to go on. Use a proxy
   per profile for accounts that must never be linked.
 - **Detectable, not readable:** Guise works inside a standard Chrome, so a site that specifically

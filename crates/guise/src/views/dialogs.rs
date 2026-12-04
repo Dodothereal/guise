@@ -1033,7 +1033,7 @@ fn clone_dialog(app: &mut App, ui: &mut Ui, c: &mut CloneDialog, done: &mut bool
             copy.pinned = false;
             let d = NewProfileDefaults {
                 os: src.fingerprint.os,
-                randomize_screen: matches!(src.fingerprint.screen, ScreenSetting::Custom { .. }),
+                randomize_screen: !matches!(src.fingerprint.screen, ScreenSetting::Real),
                 ..app.settings.new_profile.clone()
             };
             let mut fresh = fingerprint::generate(fingerprint::random_seed(), &d);

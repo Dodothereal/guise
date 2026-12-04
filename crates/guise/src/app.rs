@@ -157,7 +157,8 @@ impl App {
             stats,
             groups,
             proxies,
-            facts: HostFacts::new(host.as_ref().map(|h| h.gpu_renderer.as_str()), host.as_ref().map(|h| h.engine_version.as_str())),
+            facts: HostFacts::new(host.as_ref().map(|h| h.gpu_renderer.as_str()), host.as_ref().map(|h| h.engine_version.as_str()))
+                .with_screen(host.as_ref().map(|h| h.screen_width).unwrap_or(0), host.as_ref().map(|h| h.screen_height).unwrap_or(0)),
             host,
             engines: Vec::new(),
             engines_loaded: false,
@@ -245,7 +246,8 @@ impl App {
         if let Some(v) = &version {
             guise_core::net::set_browser_version(v);
         }
-        self.facts = HostFacts::new(renderer.as_deref(), version.as_deref());
+        let (sw, sh) = self.host.as_ref().map(|h| (h.screen_width, h.screen_height)).unwrap_or((0, 0));
+        self.facts = HostFacts::new(renderer.as_deref(), version.as_deref()).with_screen(sw, sh);
         self.touch();
     }
 
@@ -878,6 +880,18 @@ impl eframe::App for App {
                         folders.join(", ")
                     ),
                 ));
+            }
+            // Profiles with a screen of their own pick one at least as large as this computer's.
+            if let Some(size) = ctx.input(|i| i.viewport().monitor_size) {
+                let (w, h) = (size.x.round() as u32, size.y.round() as u32);
+                let mut host = self.store.load_host().unwrap_or_default();
+                if w > 0 && h > 0 && (host.screen_width, host.screen_height) != (w, h) {
+                    host.screen_width = w;
+                    host.screen_height = h;
+                    let _ = self.store.save_host(&host);
+                    self.host = Some(host);
+                    self.refresh_facts();
+                }
             }
             for problem in self.store.take_problems() {
                 self.notices.push(("A data file was damaged".to_string(), problem));

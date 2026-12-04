@@ -136,7 +136,7 @@ impl Editor {
         };
         let screen = match fp.screen {
             ScreenSetting::Custom { width, height } => format!("{width}x{height}"),
-            ScreenSetting::Real => String::new(),
+            ScreenSetting::Real | ScreenSetting::Auto => String::new(),
         };
         let (win_w, win_h) = p.window.size.map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
         Editor {
@@ -882,16 +882,35 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
     );
     ui.add_space(space::S4);
     heading(ui, "Screen");
-    let mut custom_screen = matches!(ed.draft.fingerprint.screen, ScreenSetting::Custom { .. });
-    if w::segmented_full(ui, "screen-mode", &mut custom_screen, &[(false, "This computer's"), (true, "Custom")]).changed() {
-        if custom_screen {
-            let list = fingerprint::screen_presets(ed.draft.fingerprint.os);
-            let (w_, h_) = list[(ed.draft.fingerprint.seed as usize) % list.len()];
-            ed.draft.fingerprint.screen = ScreenSetting::Custom { width: w_, height: h_ };
-            ed.screen = format!("{w_}x{h_}");
-        } else {
-            ed.draft.fingerprint.screen = ScreenSetting::Real;
-        }
+    let mut mode = match ed.draft.fingerprint.screen {
+        ScreenSetting::Auto => 0u8,
+        ScreenSetting::Real => 1,
+        ScreenSetting::Custom { .. } => 2,
+    };
+    if w::segmented_full(ui, "screen-mode", &mut mode, &[(0, "Its own"), (1, "This computer's"), (2, "Custom")]).changed() {
+        ed.draft.fingerprint.screen = match mode {
+            0 => ScreenSetting::Auto,
+            1 => ScreenSetting::Real,
+            _ => {
+                let list = fingerprint::screen_presets(ed.draft.fingerprint.os);
+                let (w_, h_) = list[(ed.draft.fingerprint.seed as usize) % list.len()];
+                ed.screen = format!("{w_}x{h_}");
+                ScreenSetting::Custom { width: w_, height: h_ }
+            }
+        };
+    }
+    let custom_screen = mode == 2;
+    if mode == 0 {
+        ui.add_space(space::S1);
+        hint(
+            ui,
+            &match fingerprint::resolve_screen(&ed.draft.fingerprint, &app.facts) {
+                Some((sw, sh)) => {
+                    format!("Reports {sw} \u{d7} {sh}: a common size at least as large as this computer's screen, so windows always fit.")
+                }
+                None => "A common size at least as large as this computer's screen, picked once the manager has seen it.".into(),
+            },
+        );
     }
     if custom_screen {
         ui.add_space(space::S2);
@@ -952,11 +971,7 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
     ui.horizontal(|ui| {
         if ui.add(Button::new("Generate a new identity").icon("refresh")).clicked() {
             let keep = (fp.os, fp.webrtc, fp.timezone.clone(), fp.locale.clone(), fp.ui_language, fp.geolocation.clone());
-            let d = NewProfileDefaults {
-                os: fp.os,
-                randomize_screen: matches!(fp.screen, ScreenSetting::Custom { .. }),
-                ..app.settings.new_profile.clone()
-            };
+            let d = NewProfileDefaults { os: fp.os, randomize_screen: !matches!(fp.screen, ScreenSetting::Real), ..app.settings.new_profile.clone() };
             let mut fresh = fingerprint::generate(fingerprint::random_seed(), &d);
             fresh.webrtc = keep.1;
             fresh.timezone = keep.2;

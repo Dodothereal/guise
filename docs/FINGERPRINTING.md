@@ -46,7 +46,7 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
 | WebGPU pixels | A texture copied into a buffer and read back (including a canvas copied into a texture) gets the same noise, in texture coordinates and the canvas's channel order; a WebGPU canvas encoded as an image is noised like any other. |
 | Audio | A change of about two units in the last place on one sample in 89 of audio the browser rendered (`OfflineAudioContext`), below −130 dB; samples a page writes itself stay exact. Audio tapped inside an `AudioWorklet` gets the same kind of noise from a small module loaded into the worklet before the page's own. Tiny offsets on analyser output. |
 | Element and text sizes | Off by default. When switched on: sub-pixel offsets on `getBoundingClientRect`, `getClientRects` and `TextMetrics`. |
-| Screen | Real by default; custom sizes clamp window metrics consistently. Each profile opens its first window at a size of its own. |
+| Screen | Each new profile reports a screen of its own: a common size at least as large as this computer's, so a window never measures larger than its screen. It is set in the browser itself, so CSS media queries agree; the usable area leaves room for the dock or task bar. "This computer's" or a custom size can be chosen per profile. Each profile also opens its first window at a size of its own. |
 | `navigator.webdriver` | `false`, like a normal browser. |
 | User agent and client hints | Real by default. When another OS is claimed: consistent string, `navigator.platform` and full client hints, built with Chromium's own GREASE algorithm (verified against Chrome 158). |
 | Media device IDs | Already salted per profile by the browser; duplicates of a profile get new salts. |
@@ -69,8 +69,8 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
 - **Fonts** come from this computer. Font lists are common to everyone with the same OS setup, but
   they are a stable signal that two profiles on one machine share. Combined with the same IP address
   it narrows things down; give important profiles their own proxy.
-- **Screen size** is this computer's unless you set a custom one, and CSS media queries about the
-  screen (`device-width`) always report the real one.
+- **Screen:** the manager learns this computer's screen size the first time it opens; until then a
+  profile set to its own screen reports the real one.
 - **GPU capabilities** (limits, extensions, shader precision) are the real GPU's; only the name and
   the pixel output change.
 - **A fixed memory value** shows in `navigator.deviceMemory` but not in the `Sec-CH-Device-Memory`

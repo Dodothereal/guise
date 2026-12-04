@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "fluid"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "foldhash"
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "guise"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "eframe",
  "egui",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "guise-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64",
  "fastrand",

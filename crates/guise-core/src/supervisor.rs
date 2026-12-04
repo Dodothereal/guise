@@ -533,7 +533,7 @@ async fn supervise(
         None
     };
 
-    let facts = fingerprint::HostFacts::new(Some(host.gpu_renderer.as_str()), Some(&full_version));
+    let facts = fingerprint::HostFacts::new(Some(host.gpu_renderer.as_str()), Some(&full_version)).with_screen(host.screen_width, host.screen_height);
     let cfg = PayloadConfig::build(&fp, &facts, ua_override.as_ref().map(|u| u.user_agent.clone()));
     let setup = std::sync::Arc::new(Setup {
         page_script: fingerprint::page_script(&cfg),
@@ -542,6 +542,7 @@ async fn supervise(
         timezone_override: if cfg!(windows) { timezone.clone() } else { None },
         locale_override: if fp.ui_language { None } else { languages.as_ref().and_then(|l| l.first().cloned()) },
         geolocation,
+        screen: fingerprint::resolve_screen(&fp, &facts),
     });
     let mut ctx = Targets {
         cdp: cdp.clone(),
@@ -765,6 +766,8 @@ struct Setup {
     timezone_override: Option<String>,
     locale_override: Option<String>,
     geolocation: Option<(f64, f64, f64)>,
+    /// The profile's own screen size, set natively so CSS media queries agree.
+    screen: Option<(u32, u32)>,
 }
 
 /// Live targets and how to prepare new ones.
@@ -882,6 +885,13 @@ impl Targets {
                         replies.push(cdp.request(
                             "Emulation.setGeolocationOverride",
                             json!({ "latitude": lat, "longitude": lon, "accuracy": acc }),
+                            s,
+                        ));
+                    }
+                    if let Some((w, h)) = setup.screen {
+                        replies.push(cdp.request(
+                            "Emulation.setDeviceMetricsOverride",
+                            json!({ "width": 0, "height": 0, "deviceScaleFactor": 0, "mobile": false, "screenWidth": w, "screenHeight": h }),
                             s,
                         ));
                     }
