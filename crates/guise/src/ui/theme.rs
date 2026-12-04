@@ -223,8 +223,14 @@ pub fn fonts() -> FontDefinitions {
     add(&mut defs, "GeistMono-Regular", include_bytes!("../../../../assets/fonts/GeistMono-Regular.ttf"));
     add(&mut defs, "InstrumentSerif-Italic", include_bytes!("../../../../assets/fonts/InstrumentSerif-Italic.ttf"));
 
-    let fallbacks: Vec<String> = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let mono_fallbacks: Vec<String> = defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    // Keyboard symbols (⌘ ⇧ ⌥ ⏎) and arrows, which none of the four typefaces carry.
+    add(&mut defs, "GuiseSymbols", include_bytes!("../../../../assets/fonts/GuiseSymbols.ttf"));
+    add(&mut defs, "GuiseArrows", include_bytes!("../../../../assets/fonts/GuiseArrows.ttf"));
+    let symbols = ["GuiseSymbols".to_string(), "GuiseArrows".to_string()];
+    let mut fallbacks: Vec<String> = symbols.to_vec();
+    fallbacks.extend(defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    let mut mono_fallbacks: Vec<String> = symbols.to_vec();
+    mono_fallbacks.extend(defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default());
     let with = |first: &str, rest: &[String]| -> Vec<String> {
         let mut v = vec![first.to_owned()];
         v.extend(rest.iter().cloned());

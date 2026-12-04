@@ -312,7 +312,7 @@ fn view_controls(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(space::S2);
     let mut layout = app.settings.layout;
-    if w::segmented_ex(ui, "layout", &mut layout, &[(ProfilesLayout::Table, ""), (ProfilesLayout::Grid, "")], Some(&["list", "grid"]), false)
+    if w::segmented_icons(ui, "layout", &mut layout, &[(ProfilesLayout::Table, "Table"), (ProfilesLayout::Grid, "Cards")], &["list", "grid"])
         .changed()
     {
         app.settings.layout = layout;

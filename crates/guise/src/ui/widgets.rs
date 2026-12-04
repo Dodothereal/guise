@@ -415,9 +415,7 @@ impl<'a> Field<'a> {
             .vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = space::S1 + 2.0;
                 ui.set_width(width);
-                if let Some(l) = self.label {
-                    label(ui, l, theme::medium(font_size::SM), p.text2);
-                }
+                let label_id = self.label.map(|l| label(ui, l, theme::medium(font_size::SM), p.text2).id);
                 let font = if self.mono { theme::mono(font_size::MD - 0.5) } else { theme::sans(font_size::MD) };
                 let rows = self.multiline.unwrap_or(1);
                 let h = if rows > 1 { (rows as f32) * 20.0 + 18.0 } else { height::MD };
@@ -451,7 +449,12 @@ impl<'a> Field<'a> {
                     te = te.min_size(vec2(inner.width(), h));
                 }
                 let out = te.show(&mut edit_ui);
-                let res = out.response.response;
+                // Screen readers (and UI tests) find the field by its visible label, or its hint.
+                let res = match label_id {
+                    Some(id) => out.response.response.labelled_by(id),
+                    None if !self.hint.is_empty() => out.response.response.accessible_name(self.hint.lines().next().unwrap_or("")),
+                    None => out.response.response,
+                };
                 if res.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     submitted = true;
                 }
@@ -518,8 +521,13 @@ impl<'a> Field<'a> {
                 if message.is_some() || self.reserve_message {
                     let (mrect, _) = ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());
                     if let Some(m) = message {
+                        // A real label, so screen readers announce errors and hints too.
                         let color = if self.error.is_some() { p.danger } else { p.text3 };
-                        paint_text_clipped(ui, mrect.left_center(), Align2::LEFT_CENTER, m, theme::sans(font_size::SM), color, width);
+                        ui.scope_builder(UiBuilder::new().max_rect(mrect).layout(Layout::left_to_right(Align::Center)), |ui| {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(m).font(theme::sans(font_size::SM)).color(color)).truncate().selectable(false),
+                            );
+                        });
                     }
                 }
                 res
@@ -644,16 +652,33 @@ pub fn segmented_ex<T: PartialEq + Clone>(
     icons_: Option<&[&str]>,
     full: bool,
 ) -> Response {
+    segmented_impl(ui, id_salt, value, options, icons_, full, false)
+}
+
+/// Icons only; the option names become tooltips and accessible names.
+pub fn segmented_icons<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &mut T, options: &[(T, &str)], icons_: &[&str]) -> Response {
+    segmented_impl(ui, id_salt, value, options, Some(icons_), false, true)
+}
+
+fn segmented_impl<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    id_salt: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+    icons_: Option<&[&str]>,
+    full: bool,
+    icon_only: bool,
+) -> Response {
     let p = pal();
     let font = theme::medium(font_size::SM);
-    let icon_only = icons_.is_some() && options.iter().all(|(_, l)| l.is_empty());
     let mut widths: Vec<f32> = options
         .iter()
         .enumerate()
         .map(|(i, (_, l))| {
-            let mut w = if l.is_empty() { 0.0 } else { text_width(ui, l, &font) };
+            let shown = !icon_only && !l.is_empty();
+            let mut w = if shown { text_width(ui, l, &font) } else { 0.0 };
             if icons_.and_then(|ic| ic.get(i)).is_some() {
-                w += 16.0 + if l.is_empty() { 0.0 } else { space::S2 };
+                w += 16.0 + if shown { space::S2 } else { 0.0 };
             }
             w + if icon_only { space::S2 * 2.0 + 4.0 } else { space::S4 * 2.0 - 4.0 }
         })
@@ -707,6 +732,7 @@ pub fn segmented_ex<T: PartialEq + Clone>(
             p.text3
         };
         let icon = icons_.and_then(|ic| ic.get(i)).copied();
+        let text: &str = if icon_only { "" } else { text };
         let tw = if text.is_empty() { 0.0 } else { text_width(ui, text, &font) };
         let cw = tw + if icon.is_some() { 16.0 + if text.is_empty() { 0.0 } else { space::S2 } } else { 0.0 };
         let mut cx = cell.center().x - cw / 2.0;
@@ -715,7 +741,7 @@ pub fn segmented_ex<T: PartialEq + Clone>(
             cx += 16.0 + space::S2;
         }
         if !text.is_empty() {
-            ui.painter().text(pos2(cx, cell.center().y), Align2::LEFT_CENTER, *text, font.clone(), fg);
+            ui.painter().text(pos2(cx, cell.center().y), Align2::LEFT_CENTER, text, font.clone(), fg);
         }
         if icon_only {
             let _ = r.on_hover_text(options[i].1);

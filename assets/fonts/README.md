@@ -10,5 +10,7 @@ variable fonts:
 | `BricolageGrotesque-SemiBold.ttf` | Bricolage Grotesque | SIL Open Font License 1.1 |
 | `GeistMono-Regular.ttf` | Geist Mono | SIL Open Font License 1.1 |
 | `InstrumentSerif-Italic.ttf` | Instrument Serif | SIL Open Font License 1.1 |
+| `GuiseSymbols.ttf` | Noto Sans Symbols 2 (⌘ ⇧ ⌥ ⏎ ✓ ⌫ only) | SIL Open Font License 1.1 |
+| `GuiseArrows.ttf` | Noto Sans Math (arrows only) | SIL Open Font License 1.1 |
 
 The full licence text is in [`OFL.txt`](OFL.txt).

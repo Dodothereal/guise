@@ -7,6 +7,8 @@ mod cli;
 mod platform;
 mod shot;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod views;
 
 use guise_core::ipc::{self, Channel, ManagerCommand};
