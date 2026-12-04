@@ -76,6 +76,10 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
   system. Keep "This computer" unless you need otherwise.
 - **The very first new-tab page** of a session can open just before the hold takes effect. It is a
   browser page with no site scripts; pages that loaded early are reloaded with the identity in place.
+- **On this computer:** while a profile with a signed-in proxy runs, its proxy bridge listens on
+  `127.0.0.1`, where other programs on the same computer could also connect to it. Proxy passwords
+  are stored in the profile and proxy files, which only your user can read; `guise create --proxy -`
+  keeps them out of the process list. Logs record errors but never the sites you visit.
 - **Behaviour** (typing rhythm, browsing habits, accounts you sign into) is yours to keep separate.
 
 ## Checking it yourself
