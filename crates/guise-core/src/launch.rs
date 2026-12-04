@@ -51,8 +51,6 @@ pub fn build(profile: &Profile, settings: &Settings, program: &Path, user_data_d
     let mut args: Vec<String> = vec![
         format!("--user-data-dir={}", user_data_dir.display()),
         "--remote-debugging-pipe".into(),
-        // The pipe would otherwise set navigator.webdriver.
-        "--disable-blink-features=AutomationControlled".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-search-engine-choice-screen".into(),
@@ -80,13 +78,14 @@ pub fn build(profile: &Profile, settings: &Settings, program: &Path, user_data_d
     }
     if let Some((w, h)) = profile.window.size {
         args.push(format!("--window-size={w},{h}"));
-    } else if let ScreenSetting::Custom { width, height } = fp.screen {
-        // Keep the first window inside the screen the profile claims to have.
-        let w = (width as f32 * 0.82) as u32;
-        let h = (height as f32 * 0.84) as u32;
-        if !has_window_placement(user_data_dir) {
-            args.push(format!("--window-size={w},{h}"));
-        }
+    } else if !has_window_placement(user_data_dir) {
+        // The first window: inside the screen the profile claims, and otherwise a size of its
+        // own, so profiles don't all measure the same. Later the browser remembers its windows.
+        let (w, h) = match fp.screen {
+            ScreenSetting::Custom { width, height } => ((width as f32 * 0.82) as u32, (height as f32 * 0.84) as u32),
+            ScreenSetting::Real => crate::fingerprint::first_window_size(fp.seed),
+        };
+        args.push(format!("--window-size={w},{h}"));
     }
     if let Some((x, y)) = profile.window.position {
         args.push(format!("--window-position={x},{y}"));
@@ -94,13 +93,44 @@ pub fn build(profile: &Profile, settings: &Settings, program: &Path, user_data_d
     if profile.mark_windows && !profile.name.trim().is_empty() {
         args.push(format!("--window-name={}", profile.name.trim()));
     }
+
+    // Chromium honours only the last copy of a switch, so feature lists are merged into one.
+    // The pipe would otherwise set navigator.webdriver. Sandboxed frames stay in their page's
+    // process, where the identity script is already in place.
+    let mut disable_blink = vec!["AutomationControlled".to_string()];
+    let mut disable_features = vec!["IsolateSandboxedIframes".to_string()];
+    let mut enable_features: Vec<String> = Vec::new();
+    let mut extra: Vec<String> = Vec::new();
     for a in settings.global_args.iter().chain(profile.extra_args.iter()) {
         let a = a.trim();
-        if a.is_empty() || is_reserved_arg(a) {
+        if arg_problem(a).is_some() {
             continue;
         }
-        args.push(a.to_string());
+        let Some(name) = switch_name(a) else { continue };
+        let value = a.split_once('=').map(|(_, v)| v).unwrap_or("");
+        let list = match name.as_str() {
+            "disable-blink-features" => &mut disable_blink,
+            "disable-features" => &mut disable_features,
+            "enable-features" => &mut enable_features,
+            _ => {
+                extra.push(a.to_string());
+                continue;
+            }
+        };
+        for v in value.split(',').map(str::trim).filter(|v| !v.is_empty()) {
+            if !list.iter().any(|x| x == v) {
+                list.push(v.to_string());
+            }
+        }
     }
+    enable_features.retain(|f| !disable_features.contains(f));
+    args.push(format!("--disable-blink-features={}", disable_blink.join(",")));
+    args.push(format!("--disable-features={}", disable_features.join(",")));
+    if !enable_features.is_empty() {
+        args.push(format!("--enable-features={}", enable_features.join(",")));
+    }
+    args.extend(extra);
+
     let mut env = Vec::new();
     if let Some(tz) = &r.timezone {
         env.push(("TZ".to_string(), tz.clone()));
@@ -108,20 +138,43 @@ pub fn build(profile: &Profile, settings: &Settings, program: &Path, user_data_d
     LaunchSpec { program: program.to_path_buf(), args, env }
 }
 
-/// Switches Guise manages itself; user-supplied copies would break isolation or the pipe.
-fn is_reserved_arg(a: &str) -> bool {
-    const RESERVED: &[&str] = &[
-        "--user-data-dir",
-        "--remote-debugging-pipe",
-        "--remote-debugging-port",
-        "--remote-debugging-address",
-        "--profile-directory",
-        "--proxy-server",
-        "--enable-automation",
-        "--headless",
-        "--single-process",
-    ];
-    RESERVED.iter().any(|r| a == *r || a.starts_with(&format!("{r}=")))
+/// The name of a switch the way Chromium reads it: any number of leading dashes (or a slash on
+/// Windows), case-insensitive, without its value. `None` for arguments that are not switches.
+pub fn switch_name(a: &str) -> Option<String> {
+    let a = a.trim();
+    let body = a.trim_start_matches('-');
+    let body = if body.len() == a.len() { if cfg!(windows) { a.strip_prefix('/')? } else { return None } } else { body };
+    let name = body.split('=').next().unwrap_or("").trim();
+    if name.is_empty() { None } else { Some(name.to_ascii_lowercase()) }
+}
+
+/// Why a user-supplied argument is left out, if it is. Guise manages these itself: copies would
+/// open a debugging port, bypass the proxy, break the identity or stop the profile persisting.
+pub fn arg_problem(a: &str) -> Option<&'static str> {
+    let a = a.trim();
+    if a.is_empty() {
+        return None;
+    }
+    let Some(name) = switch_name(a) else {
+        return Some("Pages and files can't be opened from here; use the profile's start pages instead.");
+    };
+    let n = name.as_str();
+    if n.starts_with("remote-debugging") || n == "remote-allow-origins" || n == "enable-automation" {
+        return Some("It would let other programs control this browser.");
+    }
+    if n.starts_with("proxy-") || n == "no-proxy-server" || n == "winhttp-proxy-resolver" {
+        return Some("The proxy is set on the Proxy tab.");
+    }
+    if n.contains("webrtc-ip-handling") {
+        return Some("WebRTC is set on the Location tab.");
+    }
+    if matches!(n, "user-data-dir" | "profile-directory" | "incognito" | "guest" | "restore-last-session" | "single-process" | "headless") {
+        return Some("It would break this profile's storage or isolation.");
+    }
+    if matches!(n, "user-agent" | "lang") {
+        return Some("It would contradict the profile's identity.");
+    }
+    None
 }
 
 fn has_window_placement(user_data_dir: &Path) -> bool {
@@ -212,7 +265,19 @@ mod tests {
     #[test]
     fn command_line() {
         let mut p = Profile { id: "x".into(), name: "Shop".into(), ..Default::default() };
-        p.extra_args = vec!["--disable-gpu".into(), "--user-data-dir=/evil".into(), "--remote-debugging-port=9222".into()];
+        p.extra_args = vec![
+            "--disable-gpu".into(),
+            "--user-data-dir=/evil".into(),
+            "--remote-debugging-port=9222".into(),
+            "-remote-debugging-port=9223".into(),
+            "---Remote-Debugging-Port=9224".into(),
+            "--Proxy-Server=http://bypass".into(),
+            "--no-proxy-server".into(),
+            "https://example.com".into(),
+            "--disable-features=Foo,IsolateSandboxedIframes".into(),
+            "--enable-features=Bar,IsolateSandboxedIframes".into(),
+            "--disable-blink-features=Baz".into(),
+        ];
         p.fingerprint.ui_language = true;
         let r = Resolved {
             proxy_arg: Some("socks5://127.0.0.1:5000".into()),
@@ -228,7 +293,12 @@ mod tests {
         assert!(s.args.contains(&"--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string()));
         assert!(s.args.contains(&"--lang=fr-FR".to_string()));
         assert!(s.args.contains(&"--disable-gpu".to_string()));
-        assert!(!s.args.iter().any(|a| a.contains("/evil") || a.contains("9222")));
+        assert!(!s.args.iter().any(|a| a.contains("/evil") || a.contains("922") || a.contains("bypass") || a.contains("example.com")));
+        assert!(!s.args.iter().any(|a| a == "--no-proxy-server"));
+        assert!(s.args.contains(&"--disable-features=IsolateSandboxedIframes,Foo".to_string()));
+        assert!(s.args.contains(&"--enable-features=Bar".to_string()));
+        assert!(s.args.contains(&"--disable-blink-features=AutomationControlled,Baz".to_string()));
+        assert_eq!(s.args.iter().filter(|a| a.starts_with("--disable-features")).count(), 1);
         assert_eq!(s.args.iter().filter(|a| a.starts_with("--user-data-dir")).count(), 1);
         assert_eq!(s.env, vec![("TZ".to_string(), "Europe/Paris".to_string())]);
         assert!(!s.args.iter().any(|a| a.starts_with("http")));

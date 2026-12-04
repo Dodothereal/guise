@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.2.0
+
+The first round of fixes from three independent reviews (design, functional QA, privacy). Profiles
+made with 0.1.0 keep their data, cookies and extensions; their hardware switches to the new
+device-model rules and their canvas, WebGL and audio output changes once, so sites see them as a
+device that was updated.
+
+### Fixed
+
+- Tabs brought back from the last session (the default start mode) stayed blank from the second
+  launch on. They now load, with the profile's identity in place, and an end-to-end test covers it.
+- A browser crash or force-quit was shown as a normal stop. It is now reported as such (with the
+  signal or error code) on the profile's row and by `guise launch`.
+- A dead proxy or a wrong proxy password went almost unnoticed. The launch now stops with a clear
+  message; a proxy that fails while the profile runs marks its row until it works again.
+- `guise launch <running profile> --url <page>` opened the page in a hidden background tab. It now
+  comes to the front.
+- The same data folder spelled two ways (`/tmp/x`, `/private/tmp/x/`) couldn't control running
+  profiles.
+- `guise list | head` no longer panics.
+- Duplicating a profile no longer freezes the window while its data is copied.
+
+### Privacy
+
+- Nested workers and sandboxed iframes now get the profile's identity like every other context.
+- Canvas, WebGL and audio noise is the same through every route to the same pixels or samples (a
+  part of the canvas, single pixels, another canvas size, an image made from it, `readPixels`), and
+  pixels or samples a page writes itself read back exactly.
+- Replaced functions look native from other frames too; stack traces carry a per-profile,
+  extension-style source name instead of a fixed one; the script captures every built-in it uses,
+  so a page that replaces built-ins can't watch or steer it.
+- Hardware follows real devices: the core count is one the profile's graphics model ships with, and
+  memory is reported as this computer's browser reports it (matching the request header).
+  Measurement noise is now off by default, since sites can notice it.
+- Extra command-line switches are matched the way Chromium reads them, so `-remote-debugging-port`
+  and friends can no longer open a debugging port or bypass the proxy; the editor says which
+  switches will be left out.
+- Each profile opens its first window at a size of its own.
+- Location look-ups send an ordinary browser user agent and run less often.
+- Logs are readable by your user only and no longer record visited host names; the local proxy
+  bridge times out idle connections; `guise create --proxy -` reads the proxy from standard input.
+- A duplicate with a new identity no longer shares the original's proxy unless you choose to.
+
+### Interface
+
+- Dialogs and menus fit the window down to the 720 × 520 minimum and scroll when they must.
+- Dialogs, the editor and the command palette keep keyboard focus while open and give it back when
+  they close; Escape closes an open list before its dialog; the palette can't replace the editor.
+- Every control has a role and a name for assistive technology (rows, checkboxes, sort headers,
+  settings sections, palette results), checked by a UI test on every screen. Buttons name their
+  profile ("Launch Amazon seller").
+- The selection bar keeps its labels at the default window size and folds rarer actions into More.
+- Settings rows line up, headings stand apart, and the section highlight slides.
+- Accent presets no longer look like status colours (Azure, Jade, Rose and Gold became Cobalt,
+  Teal, Orchid and Lime); every accent meets 4.5:1 contrast.
+- Table and cards show status, groups and proxies the same way; pinned profiles are marked on cards.
+- Editor: validation messages no longer shift the layout, the new-profile panel has Cancel, the
+  seed's copy button confirms, and "Edit group" sits next to the group's name.
+- Damaged data files are restored from their backups, and the app says so. Every data file now
+  keeps a backup from its first save.
+
+### Known issue
+
+- Very occasionally a browser doesn't react to the stop request and is ended after a few seconds
+  instead (its session is still saved). This is being looked into.
+
 ## 0.1.0
 
 First release.

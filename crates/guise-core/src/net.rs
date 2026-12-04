@@ -1,6 +1,7 @@
 //! A small HTTPS client (TLS via rustls with the Mozilla root store) that can run through any
 //! proxy. Used for location look-ups and release checks; nothing else talks to the network.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,60 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use crate::model::{GeoInfo, GeoProvider, ProxyConfig};
-use crate::proxy::{self, BoxStream};
+use crate::proxy::{self, BoxStream, ProxyErrorKind};
+
+/// A failed request, and whether the proxy itself was the problem.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetError {
+    pub message: String,
+    /// Set when the proxy could not be used at all: unreachable, wrong password, not a proxy of
+    /// the chosen kind, or no answer. A proxy that is fine but can't reach one site is not this.
+    pub proxy: Option<ProxyErrorKind>,
+}
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for NetError {
+    fn from(message: String) -> Self {
+        NetError { message, proxy: None }
+    }
+}
+
+impl From<&str> for NetError {
+    fn from(message: &str) -> Self {
+        NetError { message: message.to_string(), proxy: None }
+    }
+}
+
+static BROWSER_MAJOR: AtomicU32 = AtomicU32::new(0);
+
+/// Remember the installed browser's version, so look-ups look like that browser.
+pub fn set_browser_version(version: &str) {
+    if let Some(major) = version.split('.').next().and_then(|m| m.trim().parse::<u32>().ok()).filter(|m| *m > 0) {
+        BROWSER_MAJOR.store(major, Ordering::Relaxed);
+    }
+}
+
+/// An ordinary desktop Chrome user agent. Location services see thousands of these, rather than
+/// one rare client name that would let them group a user's proxy addresses together.
+fn user_agent() -> String {
+    let major = match BROWSER_MAJOR.load(Ordering::Relaxed) {
+        0 => 140,
+        m => m,
+    };
+    let platform = if cfg!(target_os = "macos") {
+        "Macintosh; Intel Mac OS X 10_15_7"
+    } else if cfg!(windows) {
+        "Windows NT 10.0; Win64; x64"
+    } else {
+        "X11; Linux x86_64"
+    };
+    format!("Mozilla/5.0 ({platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36")
+}
 
 fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
@@ -59,14 +113,19 @@ impl Response {
 }
 
 /// `GET https://host/path` through `proxy` (or directly). Returns the response and the time it took.
-pub async fn https_get(proxy: Option<&ProxyConfig>, host: &str, path: &str, timeout: Duration) -> Result<(Response, Duration), String> {
+pub async fn https_get(proxy: Option<&ProxyConfig>, host: &str, path: &str, timeout: Duration) -> Result<(Response, Duration), NetError> {
     let started = Instant::now();
+    let tunnel: BoxStream = proxy::connect(proxy, host, 443, timeout).await.map_err(|e| NetError {
+        message: e.message.clone(),
+        proxy: if proxy.is_some() && e.kind != ProxyErrorKind::Refused { Some(e.kind) } else { None },
+    })?;
+    // The proxy works from here on: anything else is the service's problem.
+    let left = timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
     let fut = async {
-        let tunnel: BoxStream = proxy::connect(proxy, host, 443, timeout).await.map_err(|e| e.to_string())?;
         let mut tls = tls_wrap(tunnel, host).await.map_err(|e| format!("TLS failed: {e}"))?;
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Guise/{}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
-            env!("CARGO_PKG_VERSION")
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {}\r\nAccept: application/json, text/plain, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            user_agent()
         );
         tls.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
         let mut raw = Vec::new();
@@ -92,10 +151,10 @@ pub async fn https_get(proxy: Option<&ProxyConfig>, host: &str, path: &str, time
         }
         parse_response(&raw)
     };
-    match tokio::time::timeout(timeout, fut).await {
+    match tokio::time::timeout(left, fut).await {
         Ok(Ok(r)) => Ok((r, started.elapsed())),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err("The request timed out".into()),
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => Err(format!("{host} did not answer in time").into()),
     }
 }
 
@@ -140,7 +199,7 @@ fn dechunk(mut data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Where traffic through `proxy` (or this computer's connection) leaves to the internet.
-pub async fn lookup_geo(proxy: Option<&ProxyConfig>, provider: GeoProvider, timeout: Duration) -> Result<(GeoInfo, u32), String> {
+pub async fn lookup_geo(proxy: Option<&ProxyConfig>, provider: GeoProvider, timeout: Duration) -> Result<(GeoInfo, u32), NetError> {
     let order: &[GeoProvider] = match provider {
         GeoProvider::Off => return Err("Location look-up is turned off in Settings".into()),
         GeoProvider::Auto => &[GeoProvider::IpWhoIs, GeoProvider::IpInfo, GeoProvider::IpApiCo],
@@ -148,7 +207,7 @@ pub async fn lookup_geo(proxy: Option<&ProxyConfig>, provider: GeoProvider, time
         GeoProvider::IpInfo => &[GeoProvider::IpInfo],
         GeoProvider::IpApiCo => &[GeoProvider::IpApiCo],
     };
-    let mut last_err = String::from("no provider answered");
+    let mut last_err = NetError::from("no provider answered");
     for p in order {
         let (host, path) = match p {
             GeoProvider::IpWhoIs => ("ipwho.is", "/"),
@@ -159,13 +218,14 @@ pub async fn lookup_geo(proxy: Option<&ProxyConfig>, provider: GeoProvider, time
         match https_get(proxy, host, path, timeout).await {
             Ok((resp, took)) if resp.status == 200 => match parse_geo(*p, &resp.body) {
                 Some(g) => return Ok((g, took.as_millis().min(u32::MAX as u128) as u32)),
-                None => last_err = format!("{host} sent an answer Guise could not read"),
+                None => last_err = format!("{host} sent an answer Guise could not read").into(),
             },
-            Ok((resp, _)) => last_err = format!("{host} answered HTTP {}", resp.status),
+            Ok((resp, _)) => last_err = format!("{host} answered HTTP {}", resp.status).into(),
             Err(e) => {
-                last_err = e;
                 // A proxy failure won't get better with another provider.
-                if proxy.is_some() && (last_err.contains("proxy") || last_err.contains("timed out")) {
+                let stop = e.proxy.is_some();
+                last_err = e;
+                if stop {
                     break;
                 }
             }
@@ -232,7 +292,8 @@ fn parse_geo(provider: GeoProvider, body: &[u8]) -> Option<GeoInfo> {
 
 /// The newest published release tag (`v0.2.0`) and its page, from the GitHub API.
 pub async fn latest_release(repo: &str) -> Result<(String, String), String> {
-    let (resp, _) = https_get(None, "api.github.com", &format!("/repos/{repo}/releases/latest"), Duration::from_secs(10)).await?;
+    let (resp, _) =
+        https_get(None, "api.github.com", &format!("/repos/{repo}/releases/latest"), Duration::from_secs(10)).await.map_err(|e| e.message)?;
     if resp.status != 200 {
         return Err(format!("GitHub answered HTTP {}", resp.status));
     }

@@ -191,6 +191,37 @@ pub fn local_utc_offset() -> i64 {
     })
 }
 
+/// This computer's physical memory in MiB, measured the way Chromium measures it (0 if unknown).
+pub fn physical_memory_mb() -> u64 {
+    static MB: OnceLock<u64> = OnceLock::new();
+    *MB.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let mut size: u64 = 0;
+            let mut len = std::mem::size_of::<u64>();
+            let ok = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&mut size as *mut u64).cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+            if ok { size / (1024 * 1024) } else { 0 }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            if pages > 0 && page > 0 { (pages as u64).saturating_mul(page as u64) / (1024 * 1024) } else { 0 }
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+            let mut st: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+            st.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if unsafe { GlobalMemoryStatusEx(&mut st) } != 0 { st.ullTotalPhys / (1024 * 1024) } else { 0 }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            0
+        }
+    })
+}
+
 /// Human-friendly byte size: `1.4 GB`.
 pub fn format_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -223,7 +254,17 @@ pub fn init_log(path: &Path) {
     if fs::metadata(path).map(|m| m.len() > 1_048_576).unwrap_or(false) {
         let _ = fs::rename(path, path.with_extension("log.1"));
     }
-    let file = OpenOptions::new().create(true).append(true).open(path).ok();
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    // Logs can mention proxies and errors: readable by this user only.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path).ok();
+    #[cfg(unix)]
+    if file.is_some() {
+        // Files created by older versions were readable by everyone.
+        let _ = fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    }
     let cell = LOG.get_or_init(|| Mutex::new(None));
     if let Ok(mut g) = cell.lock() {
         *g = file;

@@ -63,6 +63,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 "No saved proxies",
                 "Saved proxies can be shared out across many profiles at once. Paste a whole list from your provider, in any common format.",
                 Some("Import proxies"),
+                true,
             ) {
                 app.dialog = Some(Dialog::import_proxies(None));
             }
@@ -164,6 +165,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let (row, _) = ui.allocate_exact_size(vec2(body.width(), row_h), Sense::hover());
                 let rect = row.shrink2(vec2(space::S2, 0.0));
                 let resp = ui.interact(rect, ui.scope_id().with("row"), Sense::click());
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Row, true, if sp.label.is_empty() { sp.config.display() } else { sp.label.clone() })
+                });
                 let hover = eased(ui.ctx(), resp.id.with("h"), resp.hovered(), ease::ENTER, duration::D2);
                 if hover > 0.0 {
                     ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), cr(radius::R2), fade(p.field, hover));
@@ -181,11 +185,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let cy = cell.center().y;
                     match *name {
                         "Proxy" => {
-                            let mut tx = cell.left() + space::S2;
+                            // A fixed column for the lock, so every name starts at the same place.
+                            let lock = Rect::from_center_size(pos2(cell.left() + space::S2 + 7.0, cy), vec2(14.0, 14.0));
                             if sp.config.has_auth() {
-                                icons::paint(ui.painter(), "lock", Rect::from_center_size(pos2(tx + 7.0, cy), vec2(14.0, 14.0)), p.text3);
-                                tx += 20.0;
+                                icons::paint(ui.painter(), "lock", lock, p.text3);
+                                ui.interact(lock.expand(3.0), ui.scope_id().with("lock"), Sense::hover())
+                                    .on_hover_text("Signs in with a username and password");
                             }
+                            let tx = cell.left() + space::S2 + 20.0;
                             let addr = format!("{}:{}", sp.config.host, sp.config.port);
                             if sp.label.is_empty() {
                                 paint_text_clipped(
@@ -279,7 +286,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 pos2(cell.left() + space::S2, cy),
                                 Align2::LEFT_CENTER,
                                 &ip,
-                                theme::mono(font_size::SM - 0.5),
+                                theme::mono(font_size::SM),
                                 p.text2,
                                 cell.width() - space::S4,
                             );
@@ -298,7 +305,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                     pos2(cell.left() + space::S2 + 14.0, cy),
                                     Align2::LEFT_CENTER,
                                     format!("{} ms", c.latency_ms),
-                                    theme::mono(font_size::SM - 0.5),
+                                    theme::mono(font_size::SM),
                                     p.text2,
                                 );
                             } else {

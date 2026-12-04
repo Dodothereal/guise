@@ -26,6 +26,10 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_ALREADY_RUNNING: i32 = 2;
 pub const EXIT_NO_ENGINE: i32 = 3;
+pub const EXIT_PROXY: i32 = 4;
+
+/// How long a looked-up proxy location is trusted before it is checked again in the background.
+const GEO_REFRESH_SECS: i64 = 30 * 60;
 
 /// Run a supervisor for `id` until its browser exits. Returns the process exit code.
 pub fn run(data: DataDir, id: String) -> i32 {
@@ -98,6 +102,13 @@ impl Shared {
         }
         let _ = self.events.send(SupEvent::Notice { warning, message });
     }
+    /// A problem that lasts while the profile runs (or `None` once it is over).
+    fn warning(&self, message: Option<String>) {
+        if let Some(m) = &message {
+            log_warn!("{m}");
+        }
+        let _ = self.events.send(SupEvent::Warning { message });
+    }
 }
 
 async fn main_async(data: DataDir, id: String) -> i32 {
@@ -167,10 +178,10 @@ async fn main_async(data: DataDir, id: String) -> i32 {
     }
 
     let code = match supervise(&shared, cmd_rx).await {
-        Ok(code) => {
+        Ok((code, error)) => {
             update_stats(&data, &id, |s| {
                 s.last_exit_at = util::now();
-                s.last_error = None;
+                s.last_error = error;
             });
             code
         }
@@ -242,25 +253,94 @@ impl UaOverride {
     }
 }
 
-async fn resolve_geo(data: &DataDir, id: &str, proxy: &ProxyConfig, provider: GeoProvider) -> (Option<GeoInfo>, bool, Option<String>) {
-    let path = data.geo_cache_file(id);
-    let key = proxy.cache_key();
-    if let Ok(c) = store::read_json::<GeoCache>(&path)
-        && c.key == key
-        && !c.geo.ip.is_empty()
-    {
-        return (Some(c.geo), true, None);
-    }
-    match net::lookup_geo(Some(proxy), provider, Duration::from_secs(8)).await {
-        Ok((g, _)) => {
-            let _ = store::write_json(&path, &GeoCache { key, at: util::now(), geo: g.clone() });
-            (Some(g), false, None)
+/// The remembered location of `proxy`, if it was looked up before.
+fn cached_geo(data: &DataDir, id: &str, proxy: &ProxyConfig) -> Option<GeoCache> {
+    store::read_json::<GeoCache>(&data.geo_cache_file(id)).ok().filter(|c| c.key == proxy.cache_key() && !c.geo.ip.is_empty())
+}
+
+fn save_geo(data: &DataDir, id: &str, proxy: &ProxyConfig, geo: &GeoInfo) {
+    let _ = store::write_json(&data.geo_cache_file(id), &GeoCache { key: proxy.cache_key(), at: util::now(), geo: geo.clone() });
+}
+
+/// What to tell the user when the proxy can't be used at all.
+fn proxy_failure(kind: proxy::ProxyErrorKind, message: &str) -> String {
+    let message = message.trim_end_matches('.');
+    let why = match kind {
+        proxy::ProxyErrorKind::Timeout => "The proxy did not answer in time".to_string(),
+        _ => message.to_string(),
+    };
+    format!("{why}. Pages would not load, so the browser was not started. Check the proxy on the profile's Proxy tab.")
+}
+
+/// Open one tunnel through the proxy, to catch a dead proxy or a wrong password before the
+/// browser starts. A proxy that answers but can't reach this one site is not treated as broken.
+async fn check_proxy(p: &ProxyConfig, provider: GeoProvider) -> Result<(), (i32, String)> {
+    let host = match provider {
+        GeoProvider::IpInfo => "ipinfo.io",
+        GeoProvider::IpApiCo => "ipapi.co",
+        GeoProvider::Off => "www.gstatic.com",
+        _ => "ipwho.is",
+    };
+    match proxy::connect(Some(p), host, 443, Duration::from_secs(8)).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind == proxy::ProxyErrorKind::Refused => {
+            log_warn!("proxy check: {e}");
+            Ok(())
         }
-        Err(e) => (None, false, Some(e)),
+        Err(e) => Err((EXIT_PROXY, proxy_failure(e.kind, &e.message))),
     }
 }
 
-async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupCommand>) -> Result<i32, (i32, String)> {
+/// What to tell the user about how the browser ended, if anything. `stopping` is true when the
+/// stop was asked for (from Guise or by the system).
+fn describe_exit(exit: Option<cdp::Exit>, stopping: bool, hung: bool) -> Option<String> {
+    if stopping {
+        return None;
+    }
+    if hung {
+        return Some("The browser stopped responding and was closed.".into());
+    }
+    let exit = exit?;
+    #[cfg(unix)]
+    if let Some(sig) = exit.signal {
+        return match sig {
+            // Asked to quit, by the system or from a terminal.
+            libc::SIGTERM | libc::SIGINT | libc::SIGHUP => None,
+            libc::SIGKILL => Some("The browser was force-quit.".into()),
+            s => Some(format!("The browser crashed ({}).", signal_name(s))),
+        };
+    }
+    match exit.code {
+        // Chromium exits with 15 or 143 after SIGTERM, and with 0 from the menu.
+        None | Some(0) | Some(15) | Some(143) => None,
+        Some(c) if (c as u32) >= 0xC000_0000 => Some(format!("The browser crashed (error 0x{:08X}).", c as u32)),
+        Some(c) => Some(format!("The browser closed unexpectedly (exit code {c}).")),
+    }
+}
+
+#[cfg(unix)]
+fn signal_name(sig: i32) -> String {
+    let name = match sig {
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGTRAP => "SIGTRAP",
+        _ => return format!("signal {sig}"),
+    };
+    format!("{name}, signal {sig}")
+}
+
+fn exit_text(exit: Option<cdp::Exit>) -> String {
+    match exit {
+        Some(cdp::Exit { signal: Some(s), .. }) => format!("signal {s}"),
+        Some(cdp::Exit { code: Some(c), .. }) => format!("exit code {c}"),
+        _ => "no exit code".into(),
+    }
+}
+
+async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupCommand>) -> Result<(i32, Option<String>), (i32, String)> {
     let data = &shared.data;
     let id = &shared.id;
     let store = Store::open(data.clone()).map_err(|e| (EXIT_FAILED, format!("Could not open the data folder: {e}")))?;
@@ -280,24 +360,42 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
     let engine = engine::choose(preferred, &found)
         .ok_or((EXIT_NO_ENGINE, "No Chrome, Chromium, Edge or Brave was found. Install one, or choose a browser in Settings.".to_string()))?;
     log_info!("engine: {} ({})", engine.label(), engine.path.display());
+    if let Some(v) = &engine.version {
+        net::set_browser_version(v);
+    }
 
     let proxy_cfg = store.resolve_proxy(&profile, &saved);
     if matches!(profile.proxy, ProxySetting::Saved { .. }) && proxy_cfg.is_none() {
         return Err((EXIT_FAILED, "The saved proxy this profile uses no longer exists. Choose another one.".into()));
     }
 
-    // Where the proxy exits, for "automatic" time zone, language and location.
-    let wants_geo =
-        proxy_cfg.is_some() && (fp.timezone == TimezoneSetting::Auto || fp.locale == LocaleSetting::Auto || fp.geolocation == GeoSetting::Auto);
-    let (geo, geo_cached) = if let (true, Some(p)) = (wants_geo, &proxy_cfg) {
-        let (g, cached, err) = resolve_geo(data, id, p, settings.geo_provider).await;
-        if let Some(e) = err {
-            shared.notice(true, format!("Couldn't find the proxy's location ({e}). Time zone and language follow this computer this time."));
+    // Where the proxy exits, for "automatic" time zone, language and location. A proxy that
+    // can't be used at all stops the launch here: every page would only show an error.
+    let wants_geo = (fp.timezone == TimezoneSetting::Auto || fp.locale == LocaleSetting::Auto || fp.geolocation == GeoSetting::Auto)
+        && settings.geo_provider != GeoProvider::Off;
+    let mut geo: Option<GeoInfo> = None;
+    let mut refresh_geo = false;
+    if let Some(p) = &proxy_cfg {
+        match cached_geo(data, id, p).filter(|_| wants_geo) {
+            Some(c) => {
+                check_proxy(p, settings.geo_provider).await?;
+                refresh_geo = util::now() - c.at > GEO_REFRESH_SECS;
+                geo = Some(c.geo);
+            }
+            None if wants_geo => match net::lookup_geo(Some(p), settings.geo_provider, Duration::from_secs(8)).await {
+                Ok((g, _)) => {
+                    save_geo(data, id, p, &g);
+                    geo = Some(g);
+                }
+                Err(e) => match e.proxy {
+                    Some(kind) => return Err((EXIT_PROXY, proxy_failure(kind, &e.message))),
+                    None => shared
+                        .notice(true, format!("Couldn't find the proxy's location ({e}). Time zone and language follow this computer this time.")),
+                },
+            },
+            None => check_proxy(p, settings.geo_provider).await?,
         }
-        (g, cached)
-    } else {
-        (None, false)
-    };
+    }
 
     let timezone = match &fp.timezone {
         TimezoneSetting::Custom(tz) if !tz.trim().is_empty() => Some(tz.trim().to_string()),
@@ -354,8 +452,8 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
     );
     let version = tokio::select! {
         v = tokio::time::timeout(Duration::from_secs(30), cdp.call("Browser.getVersion", json!({}), None)) => v,
-        code = &mut exit_rx => {
-            return Err((EXIT_FAILED, format!("{} closed while starting (exit code {}). Another copy may be using this profile.", engine.name, code.ok().flatten().unwrap_or(-1))));
+        exit = &mut exit_rx => {
+            return Err((EXIT_FAILED, format!("{} closed while starting ({}). Another copy may be using this profile.", engine.name, exit_text(exit.ok()))));
         }
     };
     let version = match version {
@@ -397,8 +495,8 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
         None
     };
 
-    let host_renderer = Some(host.gpu_renderer.as_str()).filter(|r| !r.is_empty());
-    let cfg = PayloadConfig::build(&fp, host_renderer, ua_override.as_ref().map(|u| u.user_agent.clone()));
+    let facts = fingerprint::HostFacts::new(Some(host.gpu_renderer.as_str()), Some(&full_version));
+    let cfg = PayloadConfig::build(&fp, &facts, ua_override.as_ref().map(|u| u.user_agent.clone()));
     let setup = std::sync::Arc::new(Setup {
         page_script: fingerprint::page_script(&cfg),
         worker_script: fingerprint::worker_script(&cfg),
@@ -418,6 +516,7 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
         pages: HashMap::new(),
         page_order: Vec::new(),
         launched: Instant::now(),
+        restoring: resolved.restore_session,
     };
 
     shared.set_state(RunState::Running, Some(process.pid), Some(product.clone()), None);
@@ -426,9 +525,9 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
         update_stats(data, id, |s| s.last_geo = Some(g.clone()));
     }
 
-    // A cached location is used for a fast start; check it again in the background.
+    // A remembered location is used for a fast start; an old one is checked again in the background.
     let (geo_tx, mut geo_rx) = mpsc::channel::<GeoInfo>(1);
-    if geo_cached && let Some(p) = proxy_cfg.clone() {
+    if refresh_geo && let Some(p) = proxy_cfg.clone() {
         let provider = settings.geo_provider;
         tokio::spawn(async move {
             if let Ok((g, _)) = net::lookup_geo(Some(&p), provider, Duration::from_secs(12)).await {
@@ -438,7 +537,12 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
     }
 
     let mut stop_deadline: Option<Instant> = None;
+    let mut hung = false;
     let mut escalation = 0u8;
+    // Proxy failures seen through the bridge, and whether the user has been told.
+    let mut seen_failures = 0u64;
+    let mut seen_successes = 0u64;
+    let mut warned = false;
     let mut stats_tick = tokio::time::interval(Duration::from_secs(5));
     stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sigterm = shutdown_signal();
@@ -454,8 +558,15 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
                 Some(ev) => ctx.handle(ev),
                 None => {
                     // The pipe closed: the browser is exiting. Wait for the process itself.
-                    let code = tokio::time::timeout(Duration::from_secs(10), &mut exit_rx).await;
-                    break code.ok().and_then(|c| c.ok()).flatten();
+                    match tokio::time::timeout(Duration::from_secs(10), &mut exit_rx).await {
+                        Ok(exit) => break exit.ok(),
+                        Err(_) => {
+                            log_warn!("browser closed its connection but did not exit; ending it");
+                            process.kill();
+                            hung = true;
+                            break tokio::time::timeout(Duration::from_secs(5), &mut exit_rx).await.ok().and_then(|e| e.ok());
+                        }
+                    }
                 }
             },
             cmd = cmd_rx.recv() => match cmd {
@@ -492,7 +603,7 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
                 }
                 Some(SupCommand::Status) | None => {}
             },
-            code = &mut exit_rx => break code.ok().flatten(),
+            exit = &mut exit_rx => break exit.ok(),
             _ = timer => {
                 escalation += 1;
                 if escalation == 1 {
@@ -506,7 +617,6 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
                 }
             },
             Some(g) = geo_rx.recv() => {
-                let path = data.geo_cache_file(id);
                 if let Some(old) = &geo
                     && (old.country_code != g.country_code || old.timezone != g.timezone) {
                         shared.notice(true, format!(
@@ -514,16 +624,28 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
                             if g.country.is_empty() { &g.country_code } else { &g.country }, g.timezone));
                     }
                 if let Some(p) = &proxy_cfg {
-                    let _ = store::write_json(&path, &GeoCache { key: p.cache_key(), at: util::now(), geo: g.clone() });
+                    save_geo(data, id, p, &g);
                 }
                 update_stats(data, id, |s| s.last_geo = Some(g.clone()));
                 let _ = shared.events.send(SupEvent::Geo { geo: g });
             },
             _ = stats_tick.tick() => {
-                let (up, down) = bridge.as_ref().map(|b| (
-                    b.stats.bytes_up.load(std::sync::atomic::Ordering::Relaxed),
-                    b.stats.bytes_down.load(std::sync::atomic::Ordering::Relaxed),
-                )).unwrap_or((0, 0));
+                use std::sync::atomic::Ordering::Relaxed;
+                let (up, down) = bridge.as_ref().map(|b| (b.stats.bytes_up.load(Relaxed), b.stats.bytes_down.load(Relaxed))).unwrap_or((0, 0));
+                if let Some(b) = &bridge {
+                    // Tell the user once when the proxy starts failing, and again when it recovers.
+                    let failures = b.stats.failures.load(Relaxed);
+                    let successes = b.stats.successes.load(Relaxed);
+                    if failures > seen_failures && successes == seen_successes && !warned {
+                        warned = true;
+                        shared.warning(Some(format!("The proxy stopped working: {}. Pages won't load until it's back.", b.stats.last_error().trim_end_matches('.'))));
+                    } else if warned && successes > seen_successes && failures == seen_failures {
+                        warned = false;
+                        shared.warning(None);
+                    }
+                    seen_failures = failures;
+                    seen_successes = successes;
+                }
                 let _ = shared.events.send(SupEvent::Stats { pages: ctx.pages.len() as u32, bytes_up: up, bytes_down: down });
             },
             _ = &mut sigterm => {
@@ -536,21 +658,11 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
         }
     };
     drop(bridge);
-    let error = match exit_code {
-        Some(0) | None if stop_deadline.is_some() => None,
-        Some(0) => None,
-        // Chromium exits with 15/143 after SIGTERM and similar codes on a normal quit from the menu.
-        Some(c) if stop_deadline.is_some() || c == 15 || c == 143 => None,
-        Some(c) => Some(format!("The browser closed unexpectedly (exit code {c}).")),
-        None => None,
-    };
-    log_info!("browser exited ({exit_code:?})");
+    let error = describe_exit(exit_code, stop_deadline.is_some(), hung);
+    log_info!("browser exited ({})", exit_text(exit_code));
     shared.set_state(RunState::Exited, None, Some(product), error.clone());
     tokio::time::sleep(Duration::from_millis(150)).await;
-    if error.is_some() {
-        update_stats(data, id, |s| s.last_error = error.clone());
-    }
-    Ok(EXIT_OK)
+    Ok((EXIT_OK, error))
 }
 
 fn shutdown_signal() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
@@ -611,6 +723,8 @@ struct Targets {
     pages: HashMap<String, String>,
     page_order: Vec<String>,
     launched: Instant,
+    /// The browser was asked to bring back its last session.
+    restoring: bool,
 }
 
 impl Targets {
@@ -650,12 +764,15 @@ impl Targets {
                 // Decide where this tab should go once it is ready.
                 let mut navigate_to: Option<String> = None;
                 let mut also_open: Vec<String> = Vec::new();
+                let mut activate = false;
                 if top_level {
                     self.pages.insert(target_id.clone(), session.clone());
                     self.page_order.push(target_id.clone());
                     let blank = url == "about:blank" || url.is_empty();
                     if blank && waiting {
                         navigate_to = self.queued_urls.pop_front();
+                        // A page opened on request comes to the front, with its window.
+                        activate = navigate_to.is_some();
                     }
                     if navigate_to.is_none() && !self.startup_urls.is_empty() && (url.starts_with("chrome://new") || blank) {
                         let mut urls = std::mem::take(&mut self.startup_urls);
@@ -671,32 +788,75 @@ impl Targets {
                 for u in &also_open {
                     self.open(u);
                 }
+                // A tab brought back from the last session is paused before it has a renderer,
+                // and the renderer's domains (Page, Emulation) only answer once it runs: waiting
+                // for them would never end. Its commands are queued and handled in order when its
+                // renderer starts, before its first document, so they are sent in one go. Every
+                // other target has a live renderer and is held until its setup is confirmed: a
+                // tab about to load a page in a new renderer must have its script registered first.
+                let restored = self.restoring
+                    && top_level
+                    && waiting
+                    && !(url == "about:blank" || url.is_empty())
+                    && self.launched.elapsed() < Duration::from_secs(30);
                 tokio::spawn(async move {
                     let s = Some(session.as_str());
-                    // Page events are needed for new-document scripts to run on later navigations.
-                    let _ = cdp.call("Page.enable", json!({}), s).await;
-                    // A paused target already has its first document: run the script in it right
-                    // away (its own scripts are still on hold) and in every later document.
-                    let _ =
-                        cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": setup.page_script, "runImmediately": waiting }), s).await;
-                    if let Some(ua) = &setup.ua {
-                        let _ = cdp.call("Emulation.setUserAgentOverride", ua.params(), s).await;
+                    let page_script = json!({ "source": setup.page_script, "runImmediately": waiting });
+                    if restored {
+                        cdp.send("Page.enable", json!({}), s);
+                        cdp.send("Page.addScriptToEvaluateOnNewDocument", page_script, s);
+                        if let Some(ua) = &setup.ua {
+                            cdp.send("Emulation.setUserAgentOverride", ua.params(), s);
+                        }
+                        if let Some(tz) = &setup.timezone_override {
+                            cdp.send("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }), s);
+                        }
+                        if let Some(locale) = &setup.locale_override {
+                            cdp.send("Emulation.setLocaleOverride", json!({ "locale": locale }), s);
+                        }
+                        if let Some((lat, lon, acc)) = setup.geolocation {
+                            cdp.send("Emulation.setGeolocationOverride", json!({ "latitude": lat, "longitude": lon, "accuracy": acc }), s);
+                        }
+                        cdp.send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), s);
+                    } else {
+                        // Every override the renderer keeps is confirmed: a page about to load in
+                        // a new renderer inherits only what the current one has already applied.
+                        let confirm = async {
+                            // Page events are needed for new-document scripts to run on later navigations.
+                            let _ = cdp.call("Page.enable", json!({}), s).await;
+                            // A paused target already has its first document: run the script in it
+                            // right away (its own scripts are still on hold) and in every later one.
+                            let _ = cdp.call("Page.addScriptToEvaluateOnNewDocument", page_script, s).await;
+                            if let Some(ua) = &setup.ua {
+                                let _ = cdp.call("Emulation.setUserAgentOverride", ua.params(), s).await;
+                            }
+                            if let Some(tz) = &setup.timezone_override {
+                                let _ = cdp.call("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }), s).await;
+                            }
+                            if let Some(locale) = &setup.locale_override {
+                                let _ = cdp.call("Emulation.setLocaleOverride", json!({ "locale": locale }), s).await;
+                            }
+                            if let Some((lat, lon, acc)) = setup.geolocation {
+                                let _ = cdp
+                                    .call("Emulation.setGeolocationOverride", json!({ "latitude": lat, "longitude": lon, "accuracy": acc }), s)
+                                    .await;
+                            }
+                            let _ = cdp
+                                .call("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), s)
+                                .await;
+                        };
+                        if tokio::time::timeout(Duration::from_secs(5), confirm).await.is_err() {
+                            log_warn!("a {kind} did not confirm its setup in time; letting it continue");
+                        }
                     }
-                    if let Some(tz) = &setup.timezone_override {
-                        cdp.send("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }), s);
-                    }
-                    if let Some(locale) = &setup.locale_override {
-                        cdp.send("Emulation.setLocaleOverride", json!({ "locale": locale }), s);
-                    }
-                    if let Some((lat, lon, acc)) = setup.geolocation {
-                        cdp.send("Emulation.setGeolocationOverride", json!({ "latitude": lat, "longitude": lon, "accuracy": acc }), s);
-                    }
-                    let _ = cdp.call("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), s).await;
                     if waiting {
                         cdp.send("Runtime.runIfWaitingForDebugger", json!({}), s);
                     }
                     if let Some(u) = navigate_to {
                         cdp.send("Page.navigate", json!({ "url": u }), s);
+                        if activate {
+                            cdp.send("Target.activateTarget", json!({ "targetId": target_id }), None);
+                        }
                     } else if reload {
                         // Started loading before we attached: load it again with the identity in place.
                         cdp.send("Page.reload", json!({}), s);
@@ -708,6 +868,8 @@ impl Targets {
                 tokio::spawn(async move {
                     let s = Some(session.as_str());
                     if web {
+                        // Workers can start workers of their own: hold those too.
+                        cdp.send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), s);
                         let _ = cdp.call("Runtime.evaluate", json!({ "expression": setup.worker_script, "silent": true }), s).await;
                         if let Some(ua) = &setup.ua
                             && kind != "worker"
@@ -729,6 +891,10 @@ impl Targets {
     }
 
     fn focus(&mut self) {
+        if !self.queued_urls.is_empty() {
+            // A page is about to open; it comes to the front by itself once it is ready.
+            return;
+        }
         if let Some(t) = self.page_order.last() {
             self.cdp.send("Target.activateTarget", json!({ "targetId": t }), None);
         } else {

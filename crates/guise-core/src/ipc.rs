@@ -42,6 +42,11 @@ pub enum SupEvent {
         warning: bool,
         message: String,
     },
+    /// A problem that lasts while the profile runs, such as a proxy that stopped working.
+    /// `None` once it is over.
+    Warning {
+        message: Option<String>,
+    },
     Stats {
         pages: u32,
         bytes_up: u64,
@@ -93,8 +98,15 @@ pub struct StatusFile {
     pub error: Option<String>,
 }
 
+/// A short name for the data folder, the same however its path is spelled (`/tmp/x`,
+/// `/private/tmp/x/`, a symlink), so every command finds the same running profiles.
 fn scope(data: &DataDir) -> String {
-    format!("{:08x}", crate::util::hash64(data.root().to_string_lossy().as_bytes()) as u32)
+    let root = data.root();
+    let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| {
+        let s = root.to_string_lossy();
+        std::path::PathBuf::from(s.trim_end_matches(['/', '\\']))
+    });
+    format!("{:08x}", crate::util::hash64(canonical.to_string_lossy().as_bytes()) as u32)
 }
 
 /// Endpoint name for a profile's supervisor.

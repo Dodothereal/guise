@@ -408,9 +408,20 @@ async fn socks4_connect(s: &mut BoxStream, p: &ProxyConfig, host: &str, port: u1
 #[derive(Debug, Default)]
 pub struct BridgeStats {
     pub connections: AtomicU64,
+    /// Connections made through the proxy.
+    pub successes: AtomicU64,
+    /// Connections the proxy itself failed (unreachable, wrong password, no answer).
     pub failures: AtomicU64,
     pub bytes_up: AtomicU64,
     pub bytes_down: AtomicU64,
+    /// What the proxy said the last time it failed.
+    pub last_error: std::sync::Mutex<String>,
+}
+
+impl BridgeStats {
+    pub fn last_error(&self) -> String {
+        self.last_error.lock().map(|e| e.clone()).unwrap_or_default()
+    }
 }
 
 pub struct Bridge {
@@ -449,13 +460,8 @@ pub async fn start_bridge(upstream: ProxyConfig) -> io::Result<Bridge> {
             let st = st.clone();
             tokio::spawn(async move {
                 st.connections.fetch_add(1, Ordering::Relaxed);
-                if let Err(e) = serve_client(client, &up, &st).await {
-                    // Browsers open speculative connections and close them unused: not a failure.
-                    if e.kind() != std::io::ErrorKind::UnexpectedEof {
-                        st.failures.fetch_add(1, Ordering::Relaxed);
-                        crate::log_warn!("bridge: {e}");
-                    }
-                }
+                // Browsers open speculative connections and close them unused: not a failure.
+                let _ = serve_client(client, &up, &st).await;
             });
         }
     });
@@ -464,6 +470,46 @@ pub async fn start_bridge(upstream: ProxyConfig) -> io::Result<Bridge> {
 
 async fn serve_client(mut client: TcpStream, upstream: &ProxyConfig, stats: &BridgeStats) -> io::Result<()> {
     let _ = client.set_nodelay(true);
+    // The browser sends its request right away; anything slower is not the browser.
+    let (host, port) = match tokio::time::timeout(Duration::from_secs(10), read_request(&mut client)).await {
+        Ok(r) => r?,
+        Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "SOCKS handshake timed out")),
+    };
+    match connect(Some(upstream), &host, port, Duration::from_secs(20)).await {
+        Ok(mut remote) => {
+            stats.successes.fetch_add(1, Ordering::Relaxed);
+            client.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await?;
+            let (up, down) = tokio::io::copy_bidirectional(&mut client, &mut remote).await.unwrap_or((0, 0));
+            stats.bytes_up.fetch_add(up, Ordering::Relaxed);
+            stats.bytes_down.fetch_add(down, Ordering::Relaxed);
+            Ok(())
+        }
+        Err(e) => {
+            let code = match e.kind {
+                ProxyErrorKind::Refused => 0x05,
+                ProxyErrorKind::Timeout => 0x06,
+                ProxyErrorKind::Unreachable => 0x04,
+                _ => 0x01,
+            };
+            let _ = client.write_all(&[0x05, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
+            if e.kind == ProxyErrorKind::Refused {
+                // One site the proxy couldn't reach. Its name stays out of the log: that would be
+                // browsing history.
+                crate::log_info!("bridge: the proxy could not reach a site");
+            } else {
+                stats.failures.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut last) = stats.last_error.lock() {
+                    last.clone_from(&e.message);
+                }
+                crate::log_warn!("bridge: {}", e.message);
+            }
+            Err(io::Error::other(e.message))
+        }
+    }
+}
+
+/// Read a SOCKS5 greeting and CONNECT request; answer the greeting. Returns the destination.
+async fn read_request(client: &mut TcpStream) -> io::Result<(String, u16)> {
     // Greeting: offer "no authentication" (the bridge only listens on loopback).
     let mut head = [0u8; 2];
     client.read_exact(&mut head).await?;
@@ -501,30 +547,11 @@ async fn serve_client(mut client: TcpStream, upstream: &ProxyConfig, stats: &Bri
     };
     let mut port = [0u8; 2];
     client.read_exact(&mut port).await?;
-    let port = u16::from_be_bytes(port);
     if req[1] != 0x01 {
         client.write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await?;
         return Err(io::Error::other("only CONNECT is supported"));
     }
-    match connect(Some(upstream), &host, port, Duration::from_secs(20)).await {
-        Ok(mut remote) => {
-            client.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await?;
-            let (up, down) = tokio::io::copy_bidirectional(&mut client, &mut remote).await.unwrap_or((0, 0));
-            stats.bytes_up.fetch_add(up, Ordering::Relaxed);
-            stats.bytes_down.fetch_add(down, Ordering::Relaxed);
-            Ok(())
-        }
-        Err(e) => {
-            let code = match e.kind {
-                ProxyErrorKind::Refused => 0x05,
-                ProxyErrorKind::Timeout => 0x06,
-                ProxyErrorKind::Unreachable => 0x04,
-                _ => 0x01,
-            };
-            let _ = client.write_all(&[0x05, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
-            Err(io::Error::other(format!("{host}:{port}: {e}")))
-        }
-    }
+    Ok((host, u16::from_be_bytes(port)))
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Modal dialogs: confirmations and the multi-step tasks that need focus.
 
 use egui::{Align, Context, Id, Layout, Rect, Sense, Ui, vec2};
-use fluid::{font_size, space};
+use fluid::{font_size, height, space};
 use guise_core::model::*;
 use guise_core::store::{self, ClearKind, CloneMode};
 use guise_core::{fingerprint, proxy};
@@ -176,17 +176,22 @@ pub struct CloneDialog {
     name: String,
     mode: CloneMode,
     origin: Option<Rect>,
+    /// Which proxy the copy uses: `None` none, `Some("")` the original's, or a saved proxy's id.
+    proxy: Option<String>,
 }
 
 impl CloneDialog {
     pub fn new(p: &Profile, origin: Option<Rect>) -> Self {
-        CloneDialog { id: p.id.clone(), name: format!("{} copy", p.name), mode: CloneMode::ExtensionsOnly, origin }
+        // A copy with a new identity shouldn't share the original's IP address unless asked to.
+        CloneDialog { id: p.id.clone(), name: format!("{} copy", p.name), mode: CloneMode::ExtensionsOnly, origin, proxy: None }
     }
 }
 
 fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(space::S5);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    // One row as tall as the buttons, so they sit right under the content however tall the
+    // dialog's body may grow.
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), height::MD), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = space::S2;
         add(ui);
     });
@@ -451,7 +456,8 @@ fn bulk(app: &mut App, ui: &mut Ui, b: &mut BulkDialog, done: &mut bool) {
             ui.set_width(130.0);
             if b.proxies == BulkProxy::Pasted {
                 w::label(ui, "How many", theme::medium(font_size::SM), p.text2);
-                w::label(ui, format!("{} (one per proxy)", pasted.len()), theme::mono(font_size::MD), p.text);
+                w::label(ui, pasted.len().to_string(), theme::mono(font_size::MD), p.text);
+                w::label(ui, "One per proxy", theme::sans(font_size::SM), p.text3);
             } else {
                 Field::new(&mut b.count)
                     .label("How many")
@@ -474,7 +480,7 @@ fn bulk(app: &mut App, ui: &mut Ui, b: &mut BulkDialog, done: &mut bool) {
     w::label(ui, "Group", theme::medium(font_size::SM), p.text2);
     let mut options: Vec<(Option<String>, String)> = vec![(None, "No group".into())];
     options.extend(app.groups.iter().map(|g| (Some(g.id.clone()), g.name.clone())));
-    w::select(ui, "bulk-group", &mut b.group, &options, ui.available_width());
+    w::select(ui, "bulk-group", "Group", &mut b.group, &options, ui.available_width());
     ui.add_space(space::S3);
     w::label(ui, "Proxies", theme::medium(font_size::SM), p.text2);
     w::segmented_ex(
@@ -516,7 +522,7 @@ fn bulk(app: &mut App, ui: &mut Ui, b: &mut BulkDialog, done: &mut bool) {
     ui.add_space(space::S3);
     w::label(ui, "Operating system", theme::medium(font_size::SM), p.text2);
     let os_options: Vec<(OsChoice, String)> = OsChoice::ALL.iter().map(|o| (*o, o.label().to_string())).collect();
-    w::select(ui, "bulk-os", &mut b.os, &os_options, ui.available_width());
+    w::select(ui, "bulk-os", "Operating system", &mut b.os, &os_options, ui.available_width());
     ui.add_space(space::S3);
     w::switch_row(ui, &mut b.launch, "Launch them when created", "They start a few at a time, as set in Settings.");
     let count: usize = if b.proxies == BulkProxy::Pasted { pasted.len() } else { b.count.trim().parse().unwrap_or(0) };
@@ -597,7 +603,7 @@ fn import(app: &mut App, ui: &mut Ui, imp: &mut ImportDialog, done: &mut bool) {
         .limit(1_000_000)
         .show(ui);
     ui.add_space(space::S2);
-    w::label(ui, "Type for lines without one", theme::medium(font_size::SM), p.text2);
+    w::label(ui, "Type, for lines that don't say", theme::medium(font_size::SM), p.text2);
     w::segmented_ex(
         ui,
         "import-kind",
@@ -625,7 +631,11 @@ fn import(app: &mut App, ui: &mut Ui, imp: &mut ImportDialog, done: &mut bool) {
     w::switch_row(ui, &mut imp.check, "Check them after importing", "Finds each proxy's location and speed in the background.");
     let n = good.len() - duplicates;
     footer(ui, |ui| {
-        let label = format!("Import {n} prox{}", if n == 1 { "y" } else { "ies" });
+        let label = match n {
+            0 => "Import proxies".to_string(),
+            1 => "Import 1 proxy".to_string(),
+            n => format!("Import {n} proxies"),
+        };
         if ui.add(Button::primary(&label).enabled(n > 0)).clicked() {
             let now = guise_core::util::now();
             let mut new_ids = Vec::new();
@@ -765,7 +775,7 @@ fn group_dialog(app: &mut App, ui: &mut Ui, g: &mut GroupDialog, done: &mut bool
     }
     w::label(ui, "Colour", theme::medium(font_size::SM), p.text2);
     let colors = p.tags();
-    w::swatches(ui, &mut g.color, &colors, None);
+    w::swatches(ui, &mut g.color, &colors, Some(&["Ember", "Sky", "Lilac", "Mint", "Amber", "Coral", "Teal", "Rose", "Lime", "Stone"]));
     let count = g.id.as_ref().map(|gid| app.profiles.iter().filter(|x| x.group.as_ref() == Some(gid)).count()).unwrap_or(0);
     let submit = out.submitted;
     footer(ui, |ui| {
@@ -872,7 +882,7 @@ fn assign(app: &mut App, ui: &mut Ui, a: &mut AssignDialog, done: &mut bool) {
             if a.one.is_empty() {
                 a.one = options.first().map(|o| o.0.clone()).unwrap_or_default();
             }
-            w::select(ui, "assign-one", &mut a.one, &options, ui.available_width());
+            w::select(ui, "assign-one", "Proxy", &mut a.one, &options, ui.available_width());
             w::wrapped(ui, "Profiles sharing a proxy share an IP address.", theme::sans(font_size::SM), p.text3);
         }
         AssignMode::Remove => {
@@ -949,6 +959,32 @@ fn clone_dialog(app: &mut App, ui: &mut Ui, c: &mut CloneDialog, done: &mut bool
             "Sites that see both profiles can link them. It still gets a new fingerprint.",
         ),
     }
+    let src_proxy = app.profile(&c.id).map(|p| p.proxy.clone()).unwrap_or(ProxySetting::Direct);
+    let has_proxy = !matches!(src_proxy, ProxySetting::Direct);
+    ui.add_space(space::S3);
+    w::label(ui, "Proxy", theme::medium(font_size::SM), p.text2);
+    let mut options: Vec<(Option<String>, String)> = vec![(None, "No proxy".into())];
+    if has_proxy {
+        options.insert(0, (Some(String::new()), "Same as the original".into()));
+    }
+    options.extend(
+        app.proxies
+            .iter()
+            .map(|s| (Some(s.id.clone()), if s.label.is_empty() { s.config.display() } else { format!("{} · {}", s.label, s.config.display()) })),
+    );
+    w::select(ui, "clone-proxy", "Proxy", &mut c.proxy, &options, ui.available_width());
+    let shares_ip = c.proxy.as_deref() == Some("")
+        || (!has_proxy && c.proxy.is_none())
+        || matches!(&src_proxy, ProxySetting::Saved { id } if c.proxy.as_deref() == Some(id.as_str()));
+    if shares_ip && c.mode == CloneMode::ExtensionsOnly {
+        ui.add_space(space::S1);
+        w::wrapped(
+            ui,
+            "The copy will share the original's IP address, which lets sites link the two. Pick another proxy to keep them apart.",
+            theme::sans(font_size::SM),
+            p.warn,
+        );
+    }
     let running = app.is_live(&c.id);
     if running {
         ui.add_space(space::S2);
@@ -985,13 +1021,13 @@ fn clone_dialog(app: &mut App, ui: &mut Ui, c: &mut CloneDialog, done: &mut bool
             fresh.webrtc = src.fingerprint.webrtc;
             fresh.ui_language = src.fingerprint.ui_language;
             copy.fingerprint = fresh;
-            match app.store.clone_browser_data(&src.id, &copy.id, c.mode) {
-                Ok(()) => match app.save_profile(copy.clone()) {
-                    Ok(()) => app.toast(ui.ctx(), Tone::Ok, "Profile duplicated", copy.name.clone()),
-                    Err(e) => app.toast(ui.ctx(), Tone::Danger, "Couldn't save the copy", e),
-                },
-                Err(e) => app.toast(ui.ctx(), Tone::Danger, "Couldn't copy the browser data", e.to_string()),
-            }
+            copy.proxy = match c.proxy.as_deref() {
+                None => ProxySetting::Direct,
+                Some("") => src.proxy.clone(),
+                Some(id) => ProxySetting::Saved { id: id.to_string() },
+            };
+            app.toast(ui.ctx(), Tone::Info, format!("Duplicating {}…", src.name), "The copy appears in the list when it's ready.");
+            app.bg.send(crate::bg::Cmd::Duplicate { source: src.id.clone(), copy: Box::new(copy), mode: c.mode });
             *done = true;
         }
         if ui.add(Button::new("Cancel")).clicked() {

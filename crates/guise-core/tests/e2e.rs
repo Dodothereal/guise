@@ -100,6 +100,8 @@ fn profile(name: &str, url: String, seed: u64, hw: u8) -> Profile {
     let mut fp = fingerprint::generate(seed, &NewProfileDefaults::default());
     fp.hardware_concurrency = hw;
     fp.device_memory = 4;
+    // Off by default; switched on here so that it stays covered.
+    fp.rects_noise = true;
     Profile {
         id: store::new_id(),
         name: name.into(),
@@ -176,6 +178,15 @@ fn identity_end_to_end() {
     assert_eq!(s(&ra, "native_getter"), "function get hardwareConcurrency() { [native code] }");
     assert_eq!(s(&ra, "native_method"), "function getImageData() { [native code] } / function toString() { [native code] }");
     assert!(s(&ra, "illegal_invocation").contains("Illegal invocation") && s(&ra, "illegal_invocation").ends_with("stack-clean=true"));
+    assert_eq!(s(&ra, "cross_frame_tostring"), "function get hardwareConcurrency() { [native code] }");
+    assert_eq!(ra["stack_clean"], true);
+    // Workers started by workers, and sandboxed frames, get the identity as well.
+    assert_eq!(s(&ra, "nested_worker"), "6|4");
+    assert_eq!(s(&ra, "sandbox_iframe"), "6|function get hardwareConcurrency() { [native code] }");
+    // Every route to the pixels agrees; what a page writes itself reads back exactly.
+    for key in ["canvas_paths", "canvas_sizes", "put_roundtrip", "redraw_roundtrip", "audio_roundtrip"] {
+        assert_eq!(ra[key], true, "{key}: {}", ra[key]);
+    }
     // Canvas: stable within a profile, exact on flat fills, never altered by reading.
     assert_eq!(ra["canvas"], ra["canvas_again"]);
     assert_eq!(ra["flat_fill_exact"], true);
@@ -200,5 +211,38 @@ fn identity_end_to_end() {
     }
     // Profile B kept this computer's settings.
     assert_ne!(s(&rb, "tz"), "America/Sao_Paulo");
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+/// The default start mode brings back the last session; the restored tabs must load, with the
+/// identity in place.
+#[test]
+fn restored_tabs_load_with_identity() {
+    if std::env::var("GUISE_E2E").is_err() {
+        eprintln!("skipped (set GUISE_E2E=1 to drive a real browser)");
+        return;
+    }
+    let mut server = Server::start();
+    let root = std::env::temp_dir().join(format!("guise-e2e-{}", store::new_id()));
+    let data = DataDir::new(&root);
+    let st = Store::open(data.clone()).unwrap();
+    if std::env::var("GUISE_E2E_NO_SANDBOX").is_ok() {
+        let settings = Settings { global_args: vec!["--no-sandbox".into()], ..Default::default() };
+        st.save_settings(&settings).unwrap();
+    }
+    let mut c = profile("Gamma", server.url("restore"), 0x5151_7070_2323_9898, 4);
+    st.save_profile(&c).unwrap();
+    let h = start(&data, &c.id);
+    let first = server.wait("restore", Duration::from_secs(90));
+    stop(&data, &c.id, h);
+    assert_eq!(first["hw"], 4);
+
+    c.startup = Startup::Restore;
+    st.save_profile(&c).unwrap();
+    let h = start(&data, &c.id);
+    let restored = server.wait("restore", Duration::from_secs(60));
+    stop(&data, &c.id, h);
+    assert_eq!(restored["hw"], 4, "the restored tab runs with the profile's identity");
+    assert_eq!(first["canvas"], restored["canvas"]);
     let _ = guise_core::util::remove_dir_all_retry(&root);
 }

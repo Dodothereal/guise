@@ -1,12 +1,48 @@
 //! Dialogs, the side drawer and toasts.
 
 use egui::epaint::{Shadow, StrokeKind};
-use egui::{Align2, Color32, Context, Id, Key, Order, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Color32, Context, FocusDirection, Id, Key, LayerId, Order, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use fluid::{duration, ease, font_size, radius, space, spring};
 
 use super::icons;
 use super::theme::{self, Tone, fade};
-use super::widgets::{cr, eased, icon_button, paint_text_clipped, pal, reduced_motion, sprung};
+use super::widgets::{any_popup_open, cr, eased, icon_button, paint_text_clipped, pal, reduced_motion, sprung};
+
+/// Keyboard focus for an overlay on `layer`. While it is open nothing behind it can be reached
+/// with Tab or the mouse. If the user was working with the keyboard when it opened (something
+/// had focus), focus moves into it; when it closes, focus goes back where it was.
+pub fn manage_focus(ctx: &Context, id: Id, open: bool, layer: LayerId) {
+    #[derive(Clone, Copy, Default)]
+    struct Memo {
+        was_open: bool,
+        previous: Option<Id>,
+    }
+    let key = id.with("focus-memo");
+    let mut memo = ctx.data(|d| d.get_temp::<Memo>(key)).unwrap_or_default();
+    if open {
+        ctx.memory_mut(|m| m.set_modal_layer(layer));
+        if !memo.was_open {
+            let previous = ctx.memory(|m| m.focused());
+            memo = Memo { was_open: true, previous };
+            // Keep focus a widget inside asked for (a text field, say); otherwise move it in.
+            let inside = previous.and_then(|f| ctx.read_response(f)).is_some_and(|r| r.layer_id == layer);
+            if let Some(prev) = previous
+                && !inside
+            {
+                ctx.memory_mut(|m| {
+                    m.surrender_focus(prev);
+                    m.move_focus(FocusDirection::Next);
+                });
+            }
+        }
+    } else if memo.was_open {
+        if let Some(prev) = memo.previous {
+            ctx.memory_mut(|m| m.request_focus(prev));
+        }
+        memo = Memo::default();
+    }
+    ctx.data_mut(|d| d.insert_temp(key, memo));
+}
 
 fn scrim(ctx: &Context, id: Id, t: f32) -> bool {
     let p = pal();
@@ -18,7 +54,8 @@ fn scrim(ctx: &Context, id: Id, t: f32) -> bool {
     let resp = egui::Area::new(id.with("scrim-area"))
         .order(Order::Middle)
         .fixed_pos(screen.min)
-        .show(ctx, |ui| ui.allocate_response(screen.size(), Sense::click()));
+        // Catches clicks, but is not a control: Tab never lands on it.
+        .show(ctx, |ui| ui.allocate_response(screen.size(), Sense::CLICK));
     resp.inner.clicked()
 }
 
@@ -34,13 +71,21 @@ pub fn dialog(ctx: &Context, id: Id, open: bool, origin: Option<Rect>, title: &s
     if scrim(ctx, id, t) {
         keep = false;
     }
+    let area_id = id.with("dialog");
+    let layer = LayerId::new(Order::Foreground, area_id);
     let screen = ctx.content_rect();
     let w = width.min(screen.width() - 32.0);
-    let center = screen.center() - vec2(0.0, screen.height() * 0.06);
+    // Never taller than the window: the content scrolls instead. Sit a little above the middle
+    // when there is room for it.
+    let margin = space::S6;
+    let max_h = (screen.height() - margin * 2.0).max(160.0);
+    let last_h = ctx.memory(|m| m.area_rect(area_id)).map(|r| r.height()).unwrap_or(0.0);
+    let lift = (screen.height() * 0.06).min(((screen.height() - margin * 2.0 - last_h) / 2.0).max(0.0));
+    let center = screen.center() - vec2(0.0, lift);
     let from = origin.map(|o| o.center()).unwrap_or(center);
     let pos = from + (center - from) * t;
     let scale = 0.94 + 0.06 * t;
-    let area = egui::Area::new(id.with("dialog")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(pos).show(ctx, |ui| {
+    let area = egui::Area::new(area_id).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(pos).show(ctx, |ui| {
         ui.multiply_opacity(t.clamp(0.0, 1.0));
         if !open {
             // Leaving: still visible for a moment, but no longer interactive.
@@ -63,13 +108,24 @@ pub fn dialog(ctx: &Context, id: Id, open: bool, origin: Option<Rect>, title: &s
                 });
             });
             ui.add_space(space::S4);
-            body(ui);
+            let used = ui.min_rect().height();
+            let body_max = (max_h - space::S6 * 2.0 - used).max(96.0);
+            // The area offers last frame's size; the minimum lets the body grow to what it needs
+            // (it only scrolls when the window is too short for it).
+            egui::ScrollArea::vertical()
+                .id_salt(id.with("scroll"))
+                .max_height(body_max)
+                .min_scrolled_height(body_max)
+                .auto_shrink([false, true])
+                .show(ui, body);
         });
     });
-    if open && ctx.input(|i| i.key_pressed(Key::Escape)) && !super::widgets::popup_is_open(ctx, Id::NULL) {
+    // Escape closes a list opened inside the dialog first (the list takes the key).
+    if open && !any_popup_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)) {
         keep = false;
     }
     let _ = area;
+    manage_focus(ctx, id, open && keep, layer);
     keep
 }
 
@@ -90,7 +146,8 @@ pub fn drawer(ctx: &Context, id: Id, open: bool, width: f32, body: impl FnOnce(&
     let w = width.min(screen.width() - 48.0);
     let x = screen.right() - w * t.clamp(0.0, 1.06);
     let rect = Rect::from_min_size(pos2(x, screen.top()), vec2(w, screen.height()));
-    egui::Area::new(id.with("drawer")).order(Order::Foreground).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
+    let area_id = id.with("drawer");
+    egui::Area::new(area_id).order(Order::Foreground).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
         let painter = ui.painter();
         painter.add(Shadow { offset: [-8, 0], blur: 40, spread: 0, color: fade(p.shadow, t.clamp(0.0, 1.0)) }.as_shape(rect, cr(0.0)));
         painter.rect(rect, cr(0.0), p.surface1, Stroke::NONE, StrokeKind::Inside);
@@ -99,9 +156,10 @@ pub fn drawer(ctx: &Context, id: Id, open: bool, width: f32, body: impl FnOnce(&
         child.set_clip_rect(rect);
         body(&mut child, &mut keep);
     });
-    if open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if open && !any_popup_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)) {
         keep = false;
     }
+    manage_focus(ctx, id, open && keep, LayerId::new(Order::Foreground, area_id));
     keep
 }
 
@@ -153,13 +211,22 @@ impl Toasts {
             let id = Id::unique(("toast", t.id));
             let alive = t.closing.is_none();
             let appear = sprung(ctx, id.with("in"), if alive { 1.0 } else { 0.0 }, spring::SNAPPY);
-            let h = 64.0 + if t.body.is_empty() { -18.0 } else { 0.0 };
+            // The body wraps onto up to three lines.
+            let text_w = w - space::S4 * 2.0 - 26.0 - space::S3 - 16.0;
+            let body = (!t.body.is_empty()).then(|| {
+                let mut job = egui::text::LayoutJob::single_section(t.body.clone(), egui::TextFormat::simple(theme::sans(font_size::SM), p.text2));
+                job.wrap = egui::text::TextWrapping { max_width: text_w, max_rows: 3, break_anywhere: false, overflow_character: Some('…') };
+                ctx.fonts_mut(|f| f.layout_job(job))
+            });
+            let h = 46.0 + body.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0);
             let target_y = y - h;
             let ty = sprung(ctx, id.with("y"), target_y, spring::SMOOTH);
             let rect = Rect::from_min_size(pos2(screen.right() - space::S5 - w, ty + (1.0 - appear) * 24.0), vec2(w, h));
             let resp = egui::Area::new(id).order(Order::Tooltip).fixed_pos(rect.min).show(ctx, |ui| {
                 ui.multiply_opacity(appear.clamp(0.0, 1.0));
                 let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::click());
+                let spoken = if t.body.is_empty() { t.title.clone() } else { format!("{}. {}", t.title, t.body) };
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Alert, true, &spoken));
                 let painter = ui.painter();
                 painter.add(Shadow { offset: [0, 10], blur: 30, spread: 0, color: p.shadow }.as_shape(r, cr(radius::R3)));
                 painter.rect(r, cr(radius::R3), p.surface2, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
@@ -176,16 +243,8 @@ impl Toasts {
                 let tx = ic.right() + space::S3;
                 let max_w = r.right() - tx - space::S4 - 16.0;
                 paint_text_clipped(ui, pos2(tx, r.top() + space::S4 + 2.0), Align2::LEFT_TOP, &t.title, theme::medium(font_size::MD), p.text, max_w);
-                if !t.body.is_empty() {
-                    paint_text_clipped(
-                        ui,
-                        pos2(tx, r.top() + space::S4 + 22.0),
-                        Align2::LEFT_TOP,
-                        &t.body,
-                        theme::sans(font_size::SM),
-                        p.text2,
-                        max_w,
-                    );
+                if let Some(g) = body.clone() {
+                    ui.painter().galley(pos2(tx, r.top() + space::S4 + 22.0), g, p.text2);
                 }
                 let close = Rect::from_center_size(pos2(r.right() - space::S3 - 6.0, r.top() + space::S3 + 6.0), vec2(14.0, 14.0));
                 icons::paint(ui.painter(), "x", close, if resp.hovered() { p.text2 } else { Color32::TRANSPARENT });

@@ -206,7 +206,16 @@ impl BrowserProcess {
 /// Spawn the browser. Returns the process, the DevTools client and its event stream, and a
 /// receiver that resolves with the exit code when the process ends.
 /// A started browser: the process, its DevTools client, the event stream and the exit code.
-pub type Spawned = (BrowserProcess, Cdp, mpsc::UnboundedReceiver<Event>, oneshot::Receiver<Option<i32>>);
+/// How the browser process ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Exit {
+    /// The exit code, when the process exited by itself.
+    pub code: Option<i32>,
+    /// The signal that ended it (Unix only).
+    pub signal: Option<i32>,
+}
+
+pub type Spawned = (BrowserProcess, Cdp, mpsc::UnboundedReceiver<Event>, oneshot::Receiver<Exit>);
 
 pub fn spawn(spec: &LaunchSpec) -> io::Result<Spawned> {
     let (process, read, write, exit) = platform::spawn(spec)?;
@@ -232,7 +241,7 @@ mod platform {
         Ok((fds[0], fds[1]))
     }
 
-    pub fn spawn(spec: &LaunchSpec) -> io::Result<(BrowserProcess, File, File, oneshot::Receiver<Option<i32>>)> {
+    pub fn spawn(spec: &LaunchSpec) -> io::Result<(BrowserProcess, File, File, oneshot::Receiver<Exit>)> {
         let (child_read, parent_write) = pipe_cloexec()?;
         let (parent_read, child_write) = pipe_cloexec()?;
         let mut cmd = Command::new(&spec.program);
@@ -272,8 +281,9 @@ mod platform {
         let pid = child.id();
         let (tx, rx) = oneshot::channel();
         std::thread::Builder::new().name("browser-wait".into()).spawn(move || {
-            let code = child.wait().ok().and_then(|s| s.code());
-            let _ = tx.send(code);
+            use std::os::unix::process::ExitStatusExt;
+            let exit = child.wait().map(|s| Exit { code: s.code(), signal: s.signal() }).unwrap_or_default();
+            let _ = tx.send(exit);
         })?;
         let read = unsafe { File::from_raw_fd(parent_read) };
         let write = unsafe { File::from_raw_fd(parent_write) };
@@ -337,7 +347,7 @@ mod platform {
         Ok((r, w))
     }
 
-    pub fn spawn(spec: &LaunchSpec) -> io::Result<(BrowserProcess, File, File, oneshot::Receiver<Option<i32>>)> {
+    pub fn spawn(spec: &LaunchSpec) -> io::Result<(BrowserProcess, File, File, oneshot::Receiver<Exit>)> {
         let (child_read, parent_write) = pipe()?;
         let (parent_read, child_write) = pipe()?;
         unsafe {
@@ -420,7 +430,7 @@ mod platform {
             unsafe { WaitForSingleObject(h, INFINITE) };
             let mut code: u32 = 0;
             let got = unsafe { GetExitCodeProcess(h, &mut code) } != 0;
-            let _ = tx.send(if got { Some(code as i32) } else { None });
+            let _ = tx.send(Exit { code: if got { Some(code as i32) } else { None }, signal: None });
         })?;
         let read = unsafe { File::from_raw_handle(parent_read as _) };
         let write = unsafe { File::from_raw_handle(parent_write as _) };

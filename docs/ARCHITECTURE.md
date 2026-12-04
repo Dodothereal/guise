@@ -45,9 +45,14 @@ says otherwise.
 2. The supervisor takes an exclusive lock on `run/lock` (a second start just focuses the first),
    opens its IPC endpoint and tells the manager it exists.
 3. It resolves the browser, the proxy and, for "automatic" settings, the proxy's location (cached
-   per proxy and refreshed in the background, so a start never waits on the network twice).
+   per proxy and checked again in the background when older than half an hour, so a start never
+   waits on the network twice). A proxy that can't be used at all (unreachable, wrong password, no
+   answer, not the kind of proxy chosen) stops the start here with a message saying so, instead of
+   opening a browser full of error pages.
 4. Authenticated (or SOCKS4) proxies get a bridge: a SOCKS5 server on `127.0.0.1` that forwards
    each connection through the real proxy, adding credentials and letting the proxy resolve names.
+   When the proxy starts failing mid-session the supervisor tells the manager, which marks the
+   profile's row until the proxy works again. Destination host names never go into the log.
 5. It writes the few preferences that carry identity (accept-languages, WebRTC policy, Do Not Track,
    geolocation block, a clean-exit flag) into the profile's `Preferences`, merging with what the
    browser saved. Integrity-protected preferences are never touched.
@@ -57,7 +62,12 @@ says otherwise.
 7. For each new target it enables the Page domain, registers the identity script
    (`runImmediately` for documents that already exist but are still held), applies overrides (user
    agent and client hints when another OS is claimed; time zone on Windows; locale; geolocation),
-   and only then lets it run. Workers get the script through `Runtime.evaluate` while held.
+   and only lets it run once the browser has confirmed the script: a tab about to load a page in a
+   new renderer must have it registered first. Tabs brought back from the last session are the
+   exception. They are held before they have a renderer, and a renderer's domains only answer once
+   it runs, so waiting would never end. Their commands are sent in one go instead; a session handles
+   its commands in order, and the renderer receives them before its first document. Workers get the
+   script through `Runtime.evaluate` while held, and hold their own nested workers the same way.
 8. Start-up pages are opened blank and navigated after their identity is in place. Restored
    sessions come back through `--restore-last-session`, whose tabs are created after auto-attach.
 9. Time zone is set through the `TZ` environment variable on macOS and Linux, which covers every
@@ -65,6 +75,12 @@ says otherwise.
 
 Stopping sends `Browser.close` (the browser saves its session normally), then SIGTERM after 8 s, then
 a kill. If the supervisor itself dies, the pipe closes and the browser shuts down cleanly with it.
+When the browser ends without being asked to, the supervisor says how: a crash (with the signal or
+error code), a force-quit, or a browser that stopped responding. The manager shows it on the
+profile's row and `guise launch` prints it.
+
+IPC endpoints are named after a hash of the data folder's canonical path, so `/tmp/x`,
+`/private/tmp/x/` and a symlink to it all reach the same running profiles.
 
 ## Why a pipe and not a port
 

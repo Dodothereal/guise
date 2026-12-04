@@ -6,7 +6,19 @@ use serde::{Deserialize, Serialize};
 pub type ProfileId = String;
 
 /// Current on-disk schema of `profile.json`.
-pub const PROFILE_SCHEMA: u32 = 1;
+pub const PROFILE_SCHEMA: u32 = 2;
+
+/// Bring a profile written by an older version up to date.
+pub fn migrate(p: &mut Profile) {
+    if p.schema < 2 {
+        // 0.1.0 picked cores and memory on their own, which could add up to a machine that
+        // doesn't exist. They now follow the device model; measurement noise is now opt-in.
+        p.fingerprint.hardware_concurrency = 0;
+        p.fingerprint.device_memory = 0;
+        p.fingerprint.rects_noise = false;
+        p.schema = 2;
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Profiles
@@ -233,14 +245,17 @@ pub struct Fingerprint {
     pub os: OsChoice,
     /// Platform version reported in client hints when `os` is not `Host`.
     pub platform_version: String,
+    /// CPU cores to report; 0 follows the device model (see `fingerprint::resolve_hardware`).
     pub hardware_concurrency: u8,
+    /// Memory to report in GB; 0 reports this computer's, as the browser itself would.
     pub device_memory: u8,
     pub screen: ScreenSetting,
     pub webgl: WebGlSetting,
     pub canvas_noise: bool,
     pub webgl_noise: bool,
     pub audio_noise: bool,
-    /// Sub-pixel noise on element and text measurements (defeats font fingerprinting by measurement).
+    /// Sub-pixel noise on element and text measurements. Off by default: sites that compare
+    /// measurement methods can notice it.
     pub rects_noise: bool,
     pub webrtc: WebRtcPolicy,
     pub timezone: TimezoneSetting,
@@ -258,14 +273,14 @@ impl Default for Fingerprint {
             seed: 0,
             os: OsChoice::Host,
             platform_version: String::new(),
-            hardware_concurrency: 8,
-            device_memory: 8,
+            hardware_concurrency: 0,
+            device_memory: 0,
             screen: ScreenSetting::Real,
             webgl: WebGlSetting::Auto,
             canvas_noise: true,
             webgl_noise: true,
             audio_noise: true,
-            rects_noise: true,
+            rects_noise: false,
             webrtc: WebRtcPolicy::Auto,
             timezone: TimezoneSetting::Auto,
             locale: LocaleSetting::Auto,
@@ -432,6 +447,8 @@ pub enum ThemePref {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+/// Accent colour presets. The stored names are kept from earlier versions; the labels are
+/// what the interface shows (Azure is shown as Cobalt, Jade as Teal, Rose as Orchid, Gold as Lime).
 pub enum AccentPref {
     #[default]
     Ember,
@@ -450,10 +467,10 @@ impl AccentPref {
         match self {
             AccentPref::Ember => "Ember",
             AccentPref::Iris => "Iris",
-            AccentPref::Azure => "Azure",
-            AccentPref::Jade => "Jade",
-            AccentPref::Rose => "Rose",
-            AccentPref::Gold => "Gold",
+            AccentPref::Azure => "Cobalt",
+            AccentPref::Jade => "Teal",
+            AccentPref::Rose => "Orchid",
+            AccentPref::Gold => "Lime",
             AccentPref::Graphite => "Graphite",
         }
     }
@@ -620,7 +637,7 @@ impl Default for NewProfileDefaults {
             canvas_noise: true,
             webgl_noise: true,
             audio_noise: true,
-            rects_noise: true,
+            rects_noise: false,
             randomize_screen: false,
             webrtc: WebRtcPolicy::Auto,
             ui_language: false,

@@ -78,19 +78,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // Section list.
     let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(Layout::top_down(Align::LEFT)));
     nav_ui.spacing_mut().item_spacing.y = 2.0;
+    // The highlight slides to the chosen section, like the sidebar's.
+    let row_h = 36.0;
+    let step = row_h + 2.0;
+    let index = SECTIONS.iter().position(|(s, _, _)| *s == app.settings_section).unwrap_or(0) as f32;
+    let target = nav.top() + index * step;
+    let hl_y = if w::reduced_motion() { target } else { w::sprung(ui.ctx(), egui::Id::unique("settings-nav-hl"), target, fluid::spring::SMOOTH) };
+    let hl = Rect::from_min_size(pos2(nav.left(), hl_y), vec2(nav_w, row_h));
+    nav_ui.painter().rect(hl, cr(radius::R2), if p.is_dark() { p.surface2 } else { p.surface1 }, Stroke::new(1.0, p.line), StrokeKind::Inside);
     for (s, icon, label) in SECTIONS {
-        let (r, resp) = nav_ui.allocate_exact_size(vec2(nav_w, 36.0), Sense::click());
+        let (r, resp) = nav_ui.allocate_exact_size(vec2(nav_w, row_h), Sense::click());
         let selected = app.settings_section == s;
-        let hover = eased(nav_ui.ctx(), resp.id.with("h"), resp.hovered() || selected, ease::ENTER, duration::D2);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+        let hover = eased(nav_ui.ctx(), resp.id.with("h"), resp.hovered() && !selected, ease::ENTER, duration::D2);
         if hover > 0.0 {
-            nav_ui.painter().rect_filled(
-                r,
-                cr(radius::R2),
-                fade(if selected { if p.is_dark() { p.surface2 } else { p.surface1 } } else { p.field }, hover),
-            );
+            nav_ui.painter().rect_filled(r, cr(radius::R2), fade(p.field, hover));
         }
-        if selected {
-            nav_ui.painter().rect_stroke(r, cr(radius::R2), Stroke::new(1.0, p.line), StrokeKind::Inside);
+        if resp.has_focus() {
+            nav_ui.painter().rect_stroke(r.shrink(1.0), cr(radius::R2), Stroke::new(2.0, p.accent_ring), StrokeKind::Inside);
         }
         icons::paint(
             nav_ui.painter(),
@@ -147,9 +152,8 @@ fn title(ui: &mut Ui, text: &str, description: &str) {
 }
 
 fn group(ui: &mut Ui, text: &str) {
-    let p = pal();
-    ui.add_space(space::S4);
-    w::label(ui, text, theme::semibold(font_size::MD), p.text);
+    ui.add_space(space::S5);
+    w::section_label(ui, text);
     ui.add_space(space::S1);
 }
 
@@ -160,7 +164,7 @@ fn note(ui: &mut Ui, text: &str) {
 
 fn appearance(app: &mut App, ui: &mut Ui) {
     let p = pal();
-    title(ui, "Appearance", "Make Guise look the way you like. The Fluid design keeps every combination readable.");
+    title(ui, "Appearance", "Make Guise look the way you like. Every combination stays easy to read.");
     group(ui, "Theme");
     w::segmented_ex(
         ui,
@@ -185,7 +189,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
     group(ui, "Interface size");
     let mut pct = (app.settings.ui_scale * 100.0).round() as u32;
     let options: Vec<(u32, String)> = [80u32, 90, 100, 110, 125, 140, 160].iter().map(|v| (*v, format!("{v}%"))).collect();
-    if w::select(ui, "ui-scale", &mut pct, &options, 140.0).changed() {
+    if w::select(ui, "ui-scale", "Interface scale", &mut pct, &options, 140.0).changed() {
         app.settings.ui_scale = pct as f32 / 100.0;
     }
     group(ui, "Motion");
@@ -240,13 +244,13 @@ fn browser(app: &mut App, ui: &mut Ui) {
     {
         options.push((Some(cur.clone()), cur.clone()));
     }
-    w::select(ui, "default-engine", &mut app.settings.default_engine, &options, ui.available_width());
+    w::select(ui, "default-engine", "Default browser", &mut app.settings.default_engine, &options, ui.available_width());
     ui.add_space(space::S3);
     group(ui, "Found on this computer");
     if !app.engines_loaded {
         note(ui, "Looking…");
     } else if app.engines.is_empty() {
-        w::callout(ui, Tone::Warn, "alert", "No browser found", "Install Google Chrome, Chromium, Microsoft Edge or Brave, then refresh.");
+        w::callout(ui, Tone::Warn, "alert", "No browser found", "Install Google Chrome, Chromium, Microsoft Edge or Brave, then choose Look again.");
     } else {
         for e in app.engines.clone() {
             w::card(ui, space::S3, |ui| {
@@ -293,8 +297,16 @@ fn browser(app: &mut App, ui: &mut Ui) {
     });
     ui.ctx().data_mut(|d| d.insert_temp(id, path));
     group(ui, "Graphics");
-    let gpu = app.host_renderer().map(guise_core::fingerprint::short_gpu).unwrap_or_else(|| "Detected the first time a profile starts".into());
-    note(ui, &format!("This computer: {gpu}. Automatic graphics in profiles pick models of the same make."));
+    let text = match app.facts.renderer.as_deref() {
+        Some(r) => {
+            format!("This computer has {}. Automatic graphics in profiles pick models of the same make.", guise_core::fingerprint::short_gpu(r))
+        }
+        None => {
+            "This computer's graphics are detected the first time a profile starts. Automatic graphics in profiles then pick models of the same make."
+                .into()
+        }
+    };
+    note(ui, &text);
     group(ui, "Switches for every profile");
     let id = egui::Id::unique("global-args");
     let mut text: String = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| app.settings.global_args.join("\n"));
@@ -323,7 +335,7 @@ fn new_profiles(app: &mut App, ui: &mut Ui) {
         .iter()
         .map(|o| (*o, if *o == OsChoice::Host { "This computer (recommended)".to_string() } else { o.label().to_string() }))
         .collect();
-    w::select(ui, "np-os", &mut d.os, &options, ui.available_width());
+    w::select(ui, "np-os", "Operating system", &mut d.os, &options, ui.available_width());
     group(ui, "Identity");
     w::switch_row(ui, &mut d.canvas_noise, "Canvas noise", "");
     w::switch_row(ui, &mut d.webgl_noise, "WebGL noise", "");
@@ -345,7 +357,7 @@ fn new_profiles(app: &mut App, ui: &mut Ui) {
         .iter()
         .map(|x| (*x, x.label().to_string()))
         .collect();
-    w::select(ui, "np-webrtc", &mut d.webrtc, &options, ui.available_width());
+    w::select(ui, "np-webrtc", "WebRTC", &mut d.webrtc, &options, ui.available_width());
 }
 
 fn behavior(app: &mut App, ui: &mut Ui) {
@@ -356,7 +368,7 @@ fn behavior(app: &mut App, ui: &mut Ui) {
     w::switch_row(ui, &mut s.confirm_stop, "Ask before stopping a profile", "");
     group(ui, "Starting many at once");
     let mut n = s.bulk_concurrency as u32;
-    if w::stepper(ui, "bulk", &mut n, 1, 12, 1, " at a time").changed() {
+    if w::stepper(ui, "bulk", "Profiles started at a time", &mut n, 1..=12, 1, " at a time").changed() {
         s.bulk_concurrency = n as u8;
     }
     note(ui, "When you start several profiles, this many open at the same time; the rest wait their turn.");
@@ -371,7 +383,7 @@ fn network(app: &mut App, ui: &mut Ui) {
         .iter()
         .map(|g| (*g, g.label().to_string()))
         .collect();
-    w::select(ui, "geo-provider", &mut app.settings.geo_provider, &options, ui.available_width());
+    w::select(ui, "geo-provider", "Location look-up", &mut app.settings.geo_provider, &options, ui.available_width());
     note(
         ui,
         "Used to match a profile's time zone and language to its proxy, and by the Check buttons. The request goes through the proxy itself. Off means automatic time zone and language follow this computer.",
@@ -443,7 +455,7 @@ fn shortcuts(ui: &mut Ui) {
         (format!("{cmd},"), "Settings"),
         (format!("{cmd}A"), "Select all profiles"),
         ("Enter".to_string(), "Start the selected profiles"),
-        ("Delete".to_string(), "Delete the selected profiles"),
+        (if cfg!(target_os = "macos") { format!("{cmd}⌫") } else { "Delete".to_string() }, "Delete the selected profiles"),
         ("Esc".to_string(), "Close, or clear the selection"),
         (format!("{cmd}Enter"), "Save in the profile editor"),
     ];

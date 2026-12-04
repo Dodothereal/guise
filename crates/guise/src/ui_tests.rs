@@ -2,9 +2,9 @@
 //! They click buttons by their names, type into fields by their labels and check the result
 //! both on screen and on disk.
 
-use egui::accesskit::Role;
+use egui::accesskit::{Action, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use guise_core::model::*;
 use guise_core::{DataDir, Store, store};
 
@@ -34,10 +34,48 @@ fn add_profile(st: &Store, name: &str) -> Profile {
 }
 
 fn harness(st: &Store) -> Harness<'static, App> {
+    harness_sized(st, [1280.0, 820.0])
+}
+
+fn harness_sized(st: &Store, size: [f32; 2]) -> Harness<'static, App> {
     let st = st.clone();
-    let mut h = Harness::builder().with_size([1280.0, 820.0]).with_max_steps(200).build_eframe(move |cc| App::new(cc, st, None));
+    let mut h = Harness::builder().with_size(size).with_max_steps(200).build_eframe(move |cc| App::new(cc, st, None));
     h.run();
     h
+}
+
+/// Controls a keyboard user can reach that don't say what they are or what they're called.
+fn unnamed_controls(h: &Harness<'_, App>) -> Vec<String> {
+    let mut bad = Vec::new();
+    for node in h.root().children_recursive() {
+        let n = node.accesskit_node();
+        if !n.data().supports_action(Action::Focus) || n.is_hidden() {
+            continue;
+        }
+        let named = n.label().is_some_and(|l| !l.trim().is_empty()) || n.value().is_some_and(|v| !v.trim().is_empty());
+        if n.role() == Role::Unknown || !named {
+            bad.push(format!("{:?} {:?} at {:?}", n.role(), n.label(), n.bounding_box()));
+        }
+    }
+    bad
+}
+
+fn assert_all_named(h: &Harness<'_, App>, screen: &str) {
+    let bad = unnamed_controls(h);
+    assert!(bad.is_empty(), "{screen}: controls without a role or name:\n{}", bad.join("\n"));
+}
+
+/// Ids of the controls that can take keyboard focus right now.
+fn focusable_ids(h: &Harness<'_, App>) -> std::collections::HashSet<String> {
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().data().supports_action(Action::Focus))
+        .map(|n| format!("{:?}", n.accesskit_node().id()))
+        .collect()
+}
+
+fn focused_id(h: &Harness<'_, App>) -> Option<String> {
+    h.root().children_recursive().find(|n| n.accesskit_node().is_focused()).map(|n| format!("{:?}", n.accesskit_node().id()))
 }
 
 #[test]
@@ -103,8 +141,7 @@ fn deletes_a_profile_after_confirmation() {
     add_profile(&st, "Keep me");
     add_profile(&st, "Delete me");
     let mut h = harness(&st);
-    // Rows are sorted by last opened, then newest first: "Delete me" is on top.
-    h.get_all_by_label("More actions").next().unwrap().click();
+    h.get_by_label("More actions for Delete me").click();
     h.run();
     h.get_by_label("Delete…").click();
     h.run();
@@ -169,5 +206,195 @@ fn imports_a_proxy_list() {
     assert_eq!(proxies.len(), 2);
     assert_eq!(proxies[1].config.kind, ProxyKind::Socks5);
     assert_eq!(proxies[1].config.username, "u");
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+#[test]
+fn every_control_has_a_role_and_a_name() {
+    let (st, root) = temp_store();
+    for name in ["Alpha shop", "Beta social", "Gamma research"] {
+        add_profile(&st, name);
+    }
+    let mut proxies = vec![
+        SavedProxy {
+            id: store::new_id(),
+            label: "Berlin".into(),
+            config: guise_core::proxy::parse("10.0.0.1:8080", ProxyKind::Http).unwrap(),
+            created_at: 1,
+            last_check: None,
+        },
+        SavedProxy {
+            id: store::new_id(),
+            label: String::new(),
+            config: guise_core::proxy::parse("socks5://u:p@10.0.0.2:1080", ProxyKind::Http).unwrap(),
+            created_at: 2,
+            last_check: None,
+        },
+    ];
+    st.save_proxies(&proxies).unwrap();
+    proxies.clear();
+    let mut h = harness(&st);
+    assert_all_named(&h, "profiles");
+    h.get_by_role_and_label(Role::CheckBox, "Select all profiles").click();
+    h.run();
+    assert_all_named(&h, "profiles with a selection");
+    h.state_mut().selection.clear();
+    h.state_mut().settings.layout = ProfilesLayout::Grid;
+    h.run();
+    assert_all_named(&h, "cards");
+    h.state_mut().settings.layout = ProfilesLayout::Table;
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Proxies").click();
+    h.run();
+    assert_all_named(&h, "proxies");
+    h.get_by_role_and_label(Role::Tab, "Settings").click();
+    h.run();
+    for section in ["Appearance", "Browser", "New profiles", "Behaviour", "Network", "Data", "Shortcuts", "About"] {
+        if let Some(tab) = h.query_by_role_and_label(Role::Tab, section) {
+            tab.click();
+            h.run();
+            assert_all_named(&h, &format!("settings: {section}"));
+        }
+    }
+    h.get_by_role_and_label(Role::Tab, "Profiles").click();
+    h.run();
+    h.get_by_label("New profile").click();
+    h.run();
+    for tab in ["Overview", "Proxy", "Identity", "Location", "Advanced"] {
+        h.get_by_role_and_label(Role::Tab, tab).click();
+        h.run();
+        assert_all_named(&h, &format!("editor: {tab}"));
+    }
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.state_mut().editor = None;
+    h.run();
+    h.get_by_label("More ways to create").click();
+    h.run();
+    h.get_by_label("Create several…").click();
+    h.run();
+    assert_all_named(&h, "create several");
+    h.state_mut().dialog = None;
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run();
+    assert_all_named(&h, "command palette");
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+#[test]
+fn escape_closes_an_open_list_before_its_dialog() {
+    let (st, root) = temp_store();
+    add_profile(&st, "One");
+    let mut h = harness(&st);
+    h.get_by_label("More ways to create").click();
+    h.run();
+    h.get_by_label("Create several…").click();
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Group").click();
+    h.run();
+    assert!(h.query_by_label("No group").is_some(), "the list is open");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().dialog.is_some(), "Escape closed only the list");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().dialog.is_none(), "a second Escape closes the dialog");
+
+    // The same inside the profile editor.
+    h.get_by_label("New profile").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Identity").click();
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Operating system").click();
+    h.run();
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().editor.as_ref().is_some_and(|e| e.open), "the editor stays open");
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+#[test]
+fn the_palette_never_replaces_the_editor() {
+    let (st, root) = temp_store();
+    let mut h = harness(&st);
+    h.get_by_label("New profile").click();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Name").click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, "Name").type_text("Half typed");
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(!h.state().palette.open, "the palette doesn't open over the editor");
+    assert_eq!(h.state().editor.as_ref().map(|e| e.draft.name.as_str()), Some("Half typed"), "what was typed is still there");
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+#[test]
+fn tab_stays_inside_an_open_editor() {
+    let (st, root) = temp_store();
+    for name in ["One", "Two", "Three"] {
+        add_profile(&st, name);
+    }
+    let mut h = harness(&st);
+    let behind = focusable_ids(&h);
+    h.get_by_label("New profile").click();
+    h.run();
+    for i in 0..40 {
+        h.key_press(egui::Key::Tab);
+        h.run();
+        if let Some(f) = focused_id(&h) {
+            assert!(!behind.contains(&f), "Tab press {i} reached a control behind the editor");
+        }
+    }
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+#[test]
+fn dialogs_and_menus_fit_the_smallest_window() {
+    let (st, root) = temp_store();
+    for i in 0..6 {
+        add_profile(&st, &format!("Profile {i}"));
+    }
+    let mut h = harness_sized(&st, [720.0, 520.0]);
+    h.get_by_label("More ways to create").click();
+    h.run();
+    h.get_by_label("Create several…").click();
+    h.run();
+    let close = h.get_by_role_and_label(Role::Button, "Close").accesskit_node().bounding_box().expect("close button");
+    assert!(close.y0 >= 0.0 && close.y1 <= 520.0, "the dialog's header stays in the window: {close:?}");
+    // Its body scrolls to the button, which then sits inside the window.
+    h.get_by_label("Create 10 profiles").scroll_to_me();
+    h.run();
+    let button = h.get_by_label("Create 10 profiles").accesskit_node().bounding_box().expect("button");
+    assert!(button.y0 >= 0.0 && button.y1 <= 520.0, "the button scrolls into the window: {button:?}");
+    h.get_by_label("Create 10 profiles").click();
+    h.run();
+    assert_eq!(st.load_profiles().len(), 16, "its button can still be reached");
+    // A row menu near the bottom of the window can reach its last item.
+    // The lowest row clear of the toasts in the corner (the table also lays out a partly hidden row).
+    let last = h
+        .query_all(egui_kittest::kittest::by().label_contains("More actions for"))
+        .rfind(|n| n.accesskit_node().bounding_box().is_some_and(|b| b.y1 <= 420.0))
+        .expect("a row")
+        .accesskit_node()
+        .label()
+        .unwrap();
+    h.get_by_label(&last).click();
+    h.run();
+    let first_item = h.get_by_label("Open a page…").accesskit_node().bounding_box().expect("menu item");
+    assert!(first_item.y0 >= 0.0 && first_item.y1 <= 520.0, "the menu opens inside the window: {first_item:?}");
+    // The menu scrolls to its last item, which then works.
+    h.get_by_label("Delete…").scroll_to_me();
+    h.run();
+    let item = h.get_by_label("Delete…").accesskit_node().bounding_box().expect("menu item");
+    assert!(item.y0 >= 0.0 && item.y1 <= 520.0, "the last item scrolls into the window: {item:?}");
+    h.get_by_label("Delete…").click();
+    h.run();
+    assert!(h.query_by_label("Delete profile").is_some(), "the last item works");
     let _ = guise_core::util::remove_dir_all_retry(&root);
 }

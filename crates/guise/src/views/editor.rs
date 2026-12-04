@@ -386,16 +386,12 @@ fn body(app: &mut App, ui: &mut Ui, ed: &mut Editor, keep: &mut bool, save: &mut
         p.text,
         header.width() - 100.0,
     );
-    let sub = if ed.is_new { "Isolated storage, its own fingerprint".to_string() } else { format!("ID {}", ed.draft.id) };
-    w::paint_text_clipped(
-        ui,
-        pos2(header.left() + 52.0, header.top() + 36.0),
-        Align2::LEFT_CENTER,
-        &sub,
-        theme::mono(font_size::XS),
-        p.text3,
-        header.width() - 100.0,
-    );
+    let (sub, font) = if ed.is_new {
+        ("Its own storage and its own fingerprint".to_string(), theme::sans(font_size::SM))
+    } else {
+        (format!("ID {}", ed.draft.id), theme::mono(font_size::XS))
+    };
+    w::paint_text_clipped(ui, pos2(header.left() + 52.0, header.top() + 36.0), Align2::LEFT_CENTER, &sub, font, p.text3, header.width() - 100.0);
     let close_r = Rect::from_center_size(pos2(header.right() - 14.0, header.top() + 22.0), vec2(28.0, 28.0));
     if ui.put(close_r, CloseBtn).clicked() {
         *keep = false;
@@ -434,6 +430,11 @@ fn body(app: &mut App, ui: &mut Ui, ed: &mut Editor, keep: &mut bool, save: &mut
         if f_ui.add(Button::new("Create and launch").icon("play")).clicked() {
             *save_launch = true;
         }
+        f_ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            if ui.add(Button::ghost("Cancel")).clicked() {
+                *keep = false;
+            }
+        });
     } else {
         if f_ui.add(Button::primary("Save changes")).clicked() {
             *save = true;
@@ -502,6 +503,19 @@ fn hint(ui: &mut Ui, text: &str) {
     w::wrapped(ui, text, theme::sans(font_size::SM), p.text3);
 }
 
+/// The line under a control: its help, replaced by the error when there is one, so that
+/// nothing moves when an error appears.
+fn message(ui: &mut Ui, error: Option<&String>, help: &str) {
+    let p = pal();
+    match error {
+        Some(e) => {
+            w::wrapped(ui, e, theme::sans(font_size::SM), p.danger);
+        }
+        None if !help.is_empty() => hint(ui, help),
+        None => {}
+    }
+}
+
 fn field_label(ui: &mut Ui, text: &str) {
     let p = pal();
     w::label(ui, text, theme::medium(font_size::SM), p.text2);
@@ -525,7 +539,7 @@ fn overview(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
     field_label(ui, "Group");
     let mut options: Vec<(Option<String>, String)> = vec![(None, "No group".into())];
     options.extend(app.groups.iter().map(|g| (Some(g.id.clone()), g.name.clone())));
-    w::select(ui, "ed-group", &mut ed.draft.group, &options, ui.available_width());
+    w::select(ui, "ed-group", "Group", &mut ed.draft.group, &options, ui.available_width());
     ui.add_space(space::S4);
     field_label(ui, "Tags");
     ui.horizontal_wrapped(|ui| {
@@ -586,7 +600,6 @@ fn overview(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn proxy_tab(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
-    let p = pal();
     hint(ui, "A proxy gives the profile its own IP address and location. Without one, every profile shares this computer's address.");
     ui.add_space(space::S3);
     w::segmented_ex(
@@ -632,14 +645,17 @@ fn proxy_tab(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
                             .iter()
                             .filter(|x| matches!(&x.proxy, ProxySetting::Saved { id } if id == &s.id) && x.id != ed.draft.id)
                             .count();
-                        let name = if s.label.is_empty() { s.config.display() } else { format!("{} — {}", s.label, s.config.display()) };
-                        (s.id.clone(), if used > 0 { format!("{name}  ·  used by {used}") } else { name })
+                        let name = if s.label.is_empty() { s.config.display() } else { format!("{} · {}", s.label, s.config.display()) };
+                        let others = match used {
+                            0 => String::new(),
+                            1 => " · also used by 1 other profile".to_string(),
+                            n => format!(" · also used by {n} other profiles"),
+                        };
+                        (s.id.clone(), format!("{name}{others}"))
                     })
                     .collect();
-                w::select(ui, "ed-saved-proxy", &mut ed.saved_proxy, &options, ui.available_width());
-                if let Some(e) = ed.errors.get("saved") {
-                    w::label(ui, e, theme::sans(font_size::SM), p.danger);
-                }
+                w::select(ui, "ed-saved-proxy", "Saved proxy", &mut ed.saved_proxy, &options, ui.available_width());
+                message(ui, ed.errors.get("saved"), "");
                 if let Some(sp) = app.proxies.iter().find(|s| s.id == ed.saved_proxy) {
                     ui.add_space(space::S2);
                     let shared =
@@ -733,7 +749,7 @@ fn proxy_tab(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
                     .hint(&ed.kind.default_port().to_string())
                     .mono()
                     .width(120.0)
-                    .error(ed.errors.get("port").map(|s| s.as_str()).map(|_| "1–65535"))
+                    .error(ed.errors.get("port").map(|s| s.as_str()).map(|_| "Use 1 to 65535"))
                     .reserve()
                     .show(ui);
             });
@@ -769,7 +785,7 @@ fn proxy_tab(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
         .iter()
         .map(|x| (*x, x.label().to_string()))
         .collect();
-    w::select(ui, "ed-webrtc", &mut ed.draft.fingerprint.webrtc, &options, ui.available_width());
+    w::select(ui, "ed-webrtc", "WebRTC", &mut ed.draft.fingerprint.webrtc, &options, ui.available_width());
 }
 
 /// The result line of a proxy check (shared with the proxies page).
@@ -807,7 +823,6 @@ pub fn check_result(app: &App, ui: &mut Ui, key: u64) {
 }
 
 fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
-    let p = pal();
     hint(ui, "Every profile presents a different device. Values stay the same across restarts so sites see a consistent visitor.");
     ui.add_space(space::S3);
     heading(ui, "Operating system");
@@ -816,7 +831,7 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
         .map(|o| (*o, if *o == OsChoice::Host { format!("This computer ({}) — recommended", host_os().label()) } else { o.label().to_string() }))
         .collect();
     let before = ed.draft.fingerprint.os;
-    w::select(ui, "ed-os", &mut ed.draft.fingerprint.os, &options, ui.available_width());
+    w::select(ui, "ed-os", "Operating system", &mut ed.draft.fingerprint.os, &options, ui.available_width());
     if ed.draft.fingerprint.os != before {
         let list = guise_core::ua::platform_versions(ed.draft.fingerprint.os);
         ed.draft.fingerprint.platform_version = if ed.draft.fingerprint.os == OsChoice::Host { String::new() } else { list[0].to_string() };
@@ -833,27 +848,42 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
     }
     ui.add_space(space::S4);
     heading(ui, "Hardware");
-    ui.horizontal(|ui| {
+    let mut auto_fp = ed.draft.fingerprint.clone();
+    auto_fp.hardware_concurrency = 0;
+    let auto_cores = fingerprint::resolve_hardware(&auto_fp, &app.facts).cores;
+    let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+    ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
+            ui.set_width(half);
             field_label(ui, "CPU cores");
-            let mut cores = ed.draft.fingerprint.hardware_concurrency as u32;
-            if w::stepper(ui, "cores", &mut cores, 2, 32, 2, "").changed() {
-                ed.draft.fingerprint.hardware_concurrency = cores as u8;
-            }
+            let mut options: Vec<(u8, String)> = vec![(
+                0,
+                match auto_cores {
+                    Some(c) => format!("Automatic ({c})"),
+                    None => "This computer's".into(),
+                },
+            )];
+            options.extend([2u8, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32].iter().map(|c| (*c, c.to_string())));
+            w::select(ui, "ed-cores", "CPU cores", &mut ed.draft.fingerprint.hardware_concurrency, &options, half);
         });
-        ui.add_space(space::S8);
         ui.vertical(|ui| {
+            ui.set_width(half);
             field_label(ui, "Memory");
-            let mut mem = ed.draft.fingerprint.device_memory;
-            if w::segmented(ui, "mem", &mut mem, &[(2, "2 GB"), (4, "4 GB"), (8, "8 GB"), (16, "16 GB"), (32, "32 GB")]).changed() {
-                ed.draft.fingerprint.device_memory = mem;
-            }
+            let real = app.facts.memory_gb;
+            let mut options: Vec<(u8, String)> =
+                vec![(0, if real >= 1.0 { format!("This computer's ({} GB)", real as u32) } else { "This computer's".into() })];
+            options.extend([2u8, 4, 8, 16, 32].iter().map(|m| (*m, format!("{m} GB"))));
+            w::select(ui, "ed-mem", "Memory", &mut ed.draft.fingerprint.device_memory, &options, half);
         });
     });
+    hint(
+        ui,
+        "Automatic cores follow the graphics model below, as on a real machine. Memory is reported the way this computer's browser reports it; a fixed value differs from what the browser sends in request headers.",
+    );
     ui.add_space(space::S4);
     heading(ui, "Screen");
     let mut custom_screen = matches!(ed.draft.fingerprint.screen, ScreenSetting::Custom { .. });
-    if w::segmented(ui, "screen-mode", &mut custom_screen, &[(false, "This computer's"), (true, "Custom")]).changed() {
+    if w::segmented_full(ui, "screen-mode", &mut custom_screen, &[(false, "This computer's"), (true, "Custom")]).changed() {
         if custom_screen {
             let list = fingerprint::screen_presets(ed.draft.fingerprint.os);
             let (w_, h_) = list[(ed.draft.fingerprint.seed as usize) % list.len()];
@@ -871,12 +901,10 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
         if !options.iter().any(|(k, _)| *k == current) {
             options.insert(0, (current.clone(), current.replace('x', " × ")));
         }
-        if w::select(ui, "ed-screen", &mut current, &options, 220.0).changed() {
+        if w::select(ui, "ed-screen", "Screen size", &mut current, &options, 220.0).changed() {
             ed.screen = current;
         }
-        if let Some(e) = ed.errors.get("screen") {
-            w::label(ui, e, theme::sans(font_size::SM), p.danger);
-        }
+        message(ui, ed.errors.get("screen"), "");
     }
     ui.add_space(space::S4);
     heading(ui, "Graphics");
@@ -885,7 +913,7 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
         WebGlSetting::Real => 1,
         WebGlSetting::Custom { .. } => 2,
     };
-    if w::segmented(ui, "gpu-mode", &mut mode, &[(0, "Automatic"), (1, "This computer's"), (2, "Custom")]).changed() {
+    if w::segmented_full(ui, "gpu-mode", &mut mode, &[(0, "Automatic"), (1, "This computer's"), (2, "Custom")]).changed() {
         ed.draft.fingerprint.webgl = match mode {
             0 => WebGlSetting::Auto,
             1 => WebGlSetting::Real,
@@ -895,7 +923,7 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
     ui.add_space(space::S1);
     match mode {
         0 => {
-            let shown = fingerprint::resolve_webgl(&ed.draft.fingerprint, app.host_renderer()).map(|(_, r)| fingerprint::short_gpu(&r));
+            let shown = fingerprint::resolve_webgl(&ed.draft.fingerprint, &app.facts).map(|(_, r)| fingerprint::short_gpu(&r));
             hint(
                 ui,
                 &match shown {
@@ -945,7 +973,6 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn location(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
-    let p = pal();
     let has_proxy = ed.proxy_mode != ProxyMode::Direct;
     hint(ui, "Time zone, language and position should match where the proxy's IP address is. Automatic does that for you.");
     ui.add_space(space::S3);
@@ -955,7 +982,7 @@ fn location(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
         TimezoneSetting::Real => 1,
         TimezoneSetting::Custom(_) => 2,
     };
-    if w::segmented(ui, "tz", &mut tz_mode, &[(0, "From proxy"), (1, "This computer's"), (2, "Custom")]).changed() {
+    if w::segmented_full(ui, "tz", &mut tz_mode, &[(0, "From proxy"), (1, "This computer's"), (2, "Custom")]).changed() {
         ed.draft.fingerprint.timezone = match tz_mode {
             0 => TimezoneSetting::Auto,
             1 => TimezoneSetting::Real,
@@ -977,10 +1004,8 @@ fn location(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
             if !ed.timezone.is_empty() && !geo::TIMEZONES.contains(&ed.timezone.as_str()) {
                 options.insert(0, (ed.timezone.clone(), ed.timezone.clone()));
             }
-            w::select(ui, "ed-tz", &mut ed.timezone, &options, ui.available_width());
-            if let Some(e) = ed.errors.get("timezone") {
-                w::label(ui, e, theme::sans(font_size::SM), p.danger);
-            }
+            w::select(ui, "ed-tz", "Time zone", &mut ed.timezone, &options, ui.available_width());
+            message(ui, ed.errors.get("timezone"), "");
         }
     }
     ui.add_space(space::S4);
@@ -990,7 +1015,7 @@ fn location(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
         LocaleSetting::Real => 1,
         LocaleSetting::Custom(_) => 2,
     };
-    if w::segmented(ui, "lang", &mut lang_mode, &[(0, "From proxy"), (1, "This computer's"), (2, "Custom")]).changed() {
+    if w::segmented_full(ui, "lang", &mut lang_mode, &[(0, "From proxy"), (1, "This computer's"), (2, "Custom")]).changed() {
         ed.draft.fingerprint.locale = match lang_mode {
             0 => LocaleSetting::Auto,
             1 => LocaleSetting::Real,
@@ -1024,7 +1049,7 @@ fn location(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
             let options: Vec<(String, String)> = std::iter::once((String::new(), "Add a language…".to_string()))
                 .chain(geo::LANGUAGES.iter().map(|(t, n)| (t.to_string(), format!("{n}  ({t})"))))
                 .collect();
-            if w::select(ui, "ed-lang-add", &mut pick, &options, ui.available_width()).changed() && !pick.is_empty() {
+            if w::select(ui, "ed-lang-add", "Add a language", &mut pick, &options, ui.available_width()).changed() && !pick.is_empty() {
                 let mut list: Vec<String> = ed.languages.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                 if !list.contains(&pick) {
                     list.push(pick);
@@ -1104,7 +1129,7 @@ fn advanced(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
     {
         options.push((Some(cur.clone()), cur.clone()));
     }
-    w::select(ui, "ed-engine", &mut ed.draft.engine, &options, ui.available_width());
+    w::select(ui, "ed-engine", "Browser", &mut ed.draft.engine, &options, ui.available_width());
     hint(
         ui,
         "Any Chromium-based browser works: Chrome, Chromium, Edge or Brave. Extensions from the Chrome Web Store install normally and stay with the profile.",
@@ -1113,13 +1138,10 @@ fn advanced(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
     heading(ui, "Window size");
     let wdt = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
     ui.horizontal_top(|ui| {
-        Field::new(&mut ed.win_w).label("Width").hint("Remembered").mono().width(wdt).show(ui);
-        Field::new(&mut ed.win_h).label("Height").hint("Remembered").mono().width(wdt).show(ui);
+        Field::new(&mut ed.win_w).label("Width").hint("Last used").mono().width(wdt).show(ui);
+        Field::new(&mut ed.win_h).label("Height").hint("Last used").mono().width(wdt).show(ui);
     });
-    if let Some(e) = ed.errors.get("window") {
-        w::label(ui, e, theme::sans(font_size::SM), p.danger);
-    }
-    hint(ui, "Leave empty and the browser remembers the size you last used.");
+    message(ui, ed.errors.get("window"), "Leave both empty and the browser keeps the size you last used.");
     ui.add_space(space::S4);
     heading(ui, "Command-line switches");
     Field::new(&mut ed.args)
@@ -1127,9 +1149,25 @@ fn advanced(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
         .multiline(4)
         .mono()
         .error(ed.errors.get("args").map(|s| s.as_str()))
-        .reserve()
+        .help("One per line, added when this profile starts.")
         .show(ui);
-    hint(ui, "One per line, added when this profile starts. Switches Guise manages itself (data folder, proxy, debugging) are ignored.");
+    let ignored: Vec<String> = ed
+        .args
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("--"))
+        .filter_map(|l| guise_core::launch::arg_problem(l).map(|why| format!("{}: {why}", l.split('=').next().unwrap_or(l))))
+        .collect();
+    if !ignored.is_empty() {
+        ui.add_space(space::S1);
+        w::callout(
+            ui,
+            Tone::Warn,
+            "alert",
+            if ignored.len() == 1 { "This switch will be left out" } else { "These switches will be left out" },
+            &ignored.join("\n"),
+        );
+    }
     if !ed.is_new {
         ui.add_space(space::S5);
         heading(ui, "Data");
@@ -1186,8 +1224,16 @@ fn advanced(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
         heading(ui, "Fingerprint seed");
         ui.horizontal(|ui| {
             w::label(ui, format!("{:016x}", ed.draft.fingerprint.seed), theme::mono(font_size::SM), p.text2);
-            if w::icon_button(ui, "copy", "Copy").clicked() {
+            let copied_id = egui::Id::unique(("seed-copied", ed.draft.id.as_str()));
+            let now = ui.input(|i| i.time);
+            let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| now - t < 1.6);
+            if w::icon_button(ui, if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy seed" }).clicked() {
                 ui.ctx().copy_text(format!("{:016x}", ed.draft.fingerprint.seed));
+                ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(1700));
+            }
+            if copied {
+                w::label(ui, "Copied", theme::sans(font_size::SM), p.ok);
             }
         });
     }

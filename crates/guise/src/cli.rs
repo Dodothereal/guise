@@ -7,6 +7,16 @@ use guise_core::ipc::{self, RunState, SupCommand, SupEvent};
 use guise_core::model::*;
 use guise_core::{DataDir, Store, engine, fingerprint, proxy, store, supervisor};
 
+/// `println!` that ends quietly when the reader goes away (`guise list | head -1`).
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        if writeln!(std::io::stdout().lock(), $($t)*).is_err() {
+            std::process::exit(0);
+        }
+    }};
+}
+
 pub const HELP: &str = "\
 Guise: isolated, persistent browser profiles, each with its own fingerprint and proxy.
 
@@ -15,6 +25,7 @@ Usage:
   guise list [--json]                 list profiles
   guise create <name> [options]       create a profile
       --proxy <url>                   e.g. socks5://user:pass@host:1080 or host:port:user:pass
+                                      (--proxy - reads it from standard input, out of sight of ps)
       --os <host|windows|mac|linux>   operating system to present (default: this computer's)
       --url <url>                     open this page on start (repeatable)
       --group <name>                  put the profile in a group (created if needed)
@@ -139,8 +150,16 @@ pub fn run(cmd: &str, args: Args) -> i32 {
     }
 }
 
+fn host_facts(store: &Store) -> fingerprint::HostFacts {
+    let host = store.load_host().unwrap_or_default();
+    let found = engine::discover(&[store.dir.engines_dir()]);
+    let version = engine::choose(store.load_settings().default_engine.as_deref(), &found).and_then(|e| e.version);
+    fingerprint::HostFacts::new(Some(&host.gpu_renderer), version.as_deref().or(Some(host.engine_version.as_str())))
+}
+
 fn list(store: &Store, json: bool) -> Result<(), String> {
     let (profiles, damaged) = store.load_profiles_report();
+    let facts = if json { host_facts(store) } else { Default::default() };
     for id in &damaged {
         eprintln!(
             "Warning: profile {id} can't be read (its profile.json is damaged). Its browser data is still in {}.",
@@ -154,18 +173,18 @@ fn list(store: &Store, json: bool) -> Result<(), String> {
                 serde_json::json!({
                     "id": p.id, "name": p.name, "running": store.is_running(&p.id),
                     "proxy": match &p.proxy { ProxySetting::Direct => None, ProxySetting::Saved { id } => Some(format!("saved:{id}")), ProxySetting::Custom(c) => Some(c.display()) },
-                    "fingerprint": fingerprint::summary(&p.fingerprint, None),
+                    "fingerprint": fingerprint::summary(&p.fingerprint, &facts),
                 })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&rows).unwrap_or_default());
+        out!("{}", serde_json::to_string_pretty(&rows).unwrap_or_default());
         return Ok(());
     }
     if profiles.is_empty() {
-        println!("No profiles yet. Create one with `guise create <name>`.");
+        out!("No profiles yet. Create one with `guise create <name>`.");
         return Ok(());
     }
-    println!("{:<14} {:<28} {:<9} PROXY", "ID", "NAME", "STATE");
+    out!("{:<14} {:<28} {:<9} PROXY", "ID", "NAME", "STATE");
     for p in &profiles {
         let proxy = match &p.proxy {
             ProxySetting::Direct => "-".to_string(),
@@ -173,7 +192,7 @@ fn list(store: &Store, json: bool) -> Result<(), String> {
             ProxySetting::Custom(c) => c.display(),
         };
         let state = if store.is_running(&p.id) { "running" } else { "stopped" };
-        println!("{:<14} {:<28} {:<9} {}", p.id, truncate(&p.name, 28), state, proxy);
+        out!("{:<14} {:<28} {:<9} {}", p.id, truncate(&p.name, 28), state, proxy);
     }
     Ok(())
 }
@@ -209,7 +228,14 @@ fn create(store: &Store, rest: &[String]) -> Result<(), String> {
         ..Default::default()
     };
     if let Some(px) = values(rest, "--proxy").first() {
-        p.proxy = ProxySetting::Custom(proxy::parse(px, ProxyKind::Http)?);
+        let text = if px == "-" {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).map_err(|e| format!("Could not read the proxy: {e}"))?;
+            line.trim().to_string()
+        } else {
+            px.clone()
+        };
+        p.proxy = ProxySetting::Custom(proxy::parse(&text, ProxyKind::Http)?);
     }
     let urls = values(rest, "--url");
     if !urls.is_empty() {
@@ -230,7 +256,7 @@ fn create(store: &Store, rest: &[String]) -> Result<(), String> {
         p.group = Some(gid);
     }
     store.save_profile(&p).map_err(|e| format!("Could not save the profile: {e}"))?;
-    println!("{}", p.id);
+    out!("{}", p.id);
     Ok(())
 }
 
@@ -242,12 +268,15 @@ fn launch(store: &Store, rest: &[String]) -> Result<(), String> {
     if store.is_running(&p.id) {
         let rt = rt();
         rt.block_on(async {
+            // A page opened in a running profile comes to the front by itself.
             for u in &urls {
                 let _ = ipc::request(&store.dir, &p.id, &SupCommand::OpenUrl { url: u.clone() }).await;
             }
-            let _ = ipc::request(&store.dir, &p.id, &SupCommand::Focus).await;
+            if urls.is_empty() {
+                let _ = ipc::request(&store.dir, &p.id, &SupCommand::Focus).await;
+            }
         });
-        println!("{} is already running.", p.name);
+        out!("{} is already running.", p.name);
         return Ok(());
     }
     let exe = guise_core::launcher::self_exe();
@@ -264,12 +293,15 @@ fn launch(store: &Store, rest: &[String]) -> Result<(), String> {
             if let Ok(conn) = ipc::connect(&ipc::supervisor_endpoint(&store.dir, &p.id)).await {
                 let (mut r, _w) = ipc::Channel::new(conn).split();
                 while let Some(ev) = tokio::time::timeout_at(deadline, r.recv::<SupEvent>()).await.ok().flatten() {
-                    if let SupEvent::State { state, error, version, .. } = ev {
-                        match state {
-                            RunState::Running => return Ok(version.unwrap_or_default()),
-                            RunState::Exited => return Err(error.unwrap_or_else(|| "The profile stopped while starting.".into())),
-                            _ => {}
+                    match ev {
+                        SupEvent::State { state: RunState::Running, version, .. } => return Ok(version.unwrap_or_default()),
+                        SupEvent::State { state: RunState::Exited, error, .. } => {
+                            return Err(error.unwrap_or_else(|| "The profile stopped while starting.".into()));
                         }
+                        SupEvent::Notice { warning: true, message } | SupEvent::Warning { message: Some(message) } => {
+                            eprintln!("Warning: {message}");
+                        }
+                        _ => {}
                     }
                 }
                 return Err("The profile did not finish starting in time.".into());
@@ -285,7 +317,7 @@ fn launch(store: &Store, rest: &[String]) -> Result<(), String> {
             for u in &urls {
                 let _ = rt.block_on(ipc::request(&store.dir, &p.id, &SupCommand::OpenUrl { url: u.clone() }));
             }
-            println!("Started {} ({version}).", p.name);
+            out!("Started {} ({version}).", p.name);
             Ok(())
         }
         Err(e) => Err(e),
@@ -303,7 +335,7 @@ fn stop(store: &Store, rest: &[String]) -> Result<(), String> {
     let rt = rt();
     for p in targets {
         if !store.is_running(&p.id) {
-            println!("{} is not running.", p.name);
+            out!("{} is not running.", p.name);
             continue;
         }
         rt.block_on(async {
@@ -313,7 +345,7 @@ fn stop(store: &Store, rest: &[String]) -> Result<(), String> {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         });
-        println!("{} {}.", p.name, if store.is_running(&p.id) { "is still stopping" } else { "stopped" });
+        out!("{} {}.", p.name, if store.is_running(&p.id) { "is still stopping" } else { "stopped" });
     }
     Ok(())
 }
@@ -325,14 +357,14 @@ fn status(store: &Store, rest: &[String]) -> Result<(), String> {
         None => store.load_profiles().into_iter().filter(|p| store.is_running(&p.id)).collect(),
     };
     if profiles.is_empty() {
-        println!("Nothing is running.");
+        out!("Nothing is running.");
         return Ok(());
     }
     let rt = rt();
     for p in profiles {
         let ev = rt.block_on(ipc::request(&store.dir, &p.id, &SupCommand::Status)).ok().flatten();
         match ev {
-            Some(SupEvent::State { state, browser_pid, version, started_at, .. }) => println!(
+            Some(SupEvent::State { state, browser_pid, version, started_at, .. }) => out!(
                 "{} ({}): {:?}, browser pid {}, {}, up {}s",
                 p.name,
                 p.id,
@@ -341,7 +373,7 @@ fn status(store: &Store, rest: &[String]) -> Result<(), String> {
                 version.unwrap_or_default(),
                 guise_core::util::now() - started_at
             ),
-            _ => println!("{} ({}): stopped", p.name, p.id),
+            _ => out!("{} ({}): stopped", p.name, p.id),
         }
     }
     Ok(())
@@ -355,34 +387,45 @@ fn delete(store: &Store, rest: &[String]) -> Result<(), String> {
         return Err(format!("This deletes {} and all of its browser data. Add --yes to confirm.", p.name));
     }
     store.delete_profile(&p.id).map_err(|e| format!("Could not delete: {e}"))?;
-    println!("Deleted {}.", p.name);
+    out!("Deleted {}.", p.name);
     Ok(())
 }
 
 fn doctor(store: &Store) -> Result<(), String> {
-    println!("Guise {}", guise_core::VERSION);
-    println!("Data folder: {}", store.dir.root().display());
+    out!("Guise {}", guise_core::VERSION);
+    out!("Data folder: {}", store.dir.root().display());
     let settings = store.load_settings();
     let found = engine::discover(&[store.dir.engines_dir()]);
     if found.is_empty() {
-        println!("Browsers: none found. Install Google Chrome, Chromium, Edge or Brave.");
+        out!("Browsers: none found. Install Google Chrome, Chromium, Edge or Brave.");
     } else {
-        println!("Browsers:");
+        out!("Browsers:");
         for e in &found {
-            println!("  {:<24} {:<16} {}", e.name, e.version.clone().unwrap_or_else(|| "?".into()), e.path.display());
+            out!("  {:<24} {:<16} {}", e.name, e.version.clone().unwrap_or_else(|| "?".into()), e.path.display());
         }
     }
     match engine::choose(settings.default_engine.as_deref(), &found) {
-        Some(e) => println!("Default browser: {}", e.label()),
-        None => println!("Default browser: none"),
+        Some(e) => out!("Default browser: {}", e.label()),
+        None => out!("Default browser: none"),
     }
     if let Some(h) = store.load_host() {
-        println!("GPU: {}", if h.gpu_renderer.is_empty() { "not detected yet (detected at first launch)" } else { &h.gpu_renderer });
+        out!("GPU: {}", if h.gpu_renderer.is_empty() { "not detected yet (detected at first launch)" } else { &h.gpu_renderer });
     }
     let profiles = store.load_profiles();
     let running = profiles.iter().filter(|p| store.is_running(&p.id)).count();
-    println!("Profiles: {} ({} running)", profiles.len(), running);
-    println!("Saved proxies: {}", store.load_proxies().len());
+    out!("Profiles: {} ({} running)", profiles.len(), running);
+    out!("Saved proxies: {}", store.load_proxies().len());
+    let problems = store.take_problems();
+    for p in &problems {
+        out!("Problem: {p}");
+    }
+    let (_, damaged) = store.load_profiles_report();
+    for id in &damaged {
+        out!("Problem: profile {id} can't be read (its profile.json is damaged and has no usable backup).");
+    }
+    if problems.is_empty() && damaged.is_empty() {
+        out!("Data: no damaged files");
+    }
     Ok(())
 }
 
@@ -514,7 +557,7 @@ fn demo(store: &Store) -> Result<(), String> {
             let _ = store::write_json(&supervisor::stats_file(&store.dir, &p.id), &stats);
         }
     }
-    println!("Created {} sample profiles, {} groups and {} proxies in {}.", samples.len(), groups.len(), proxies.len(), store.dir.root().display());
+    out!("Created {} sample profiles, {} groups and {} proxies in {}.", samples.len(), groups.len(), proxies.len(), store.dir.root().display());
     Ok(())
 }
 
@@ -541,7 +584,7 @@ fn tabs(store: &Store, rest: &[String]) -> Result<(), String> {
     match tabs {
         Some(list) => {
             for t in list {
-                println!("{}\t{}", t.url, t.title);
+                out!("{}\t{}", t.url, t.title);
             }
             Ok(())
         }

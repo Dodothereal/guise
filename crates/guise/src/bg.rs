@@ -8,20 +8,45 @@ use std::time::Duration;
 
 use guise_core::engine::{self, Engine};
 use guise_core::ipc::{self, Channel, ManagerCommand, SupCommand, SupEvent};
-use guise_core::model::{GeoInfo, GeoProvider, ProxyConfig};
-use guise_core::{DataDir, net, supervisor};
+use guise_core::model::{GeoInfo, GeoProvider, Profile, ProxyConfig};
+use guise_core::store::CloneMode;
+use guise_core::{DataDir, Store, net, supervisor};
 use tokio::sync::mpsc as tmpsc;
 
 pub enum Cmd {
-    Launch { id: String },
-    Stop { id: String },
-    Focus { id: String, browser_pid: Option<u32> },
-    OpenUrl { id: String, url: String },
-    Watch { id: String },
-    CheckProxy { key: u64, config: Option<ProxyConfig>, provider: GeoProvider },
+    Launch {
+        id: String,
+    },
+    Stop {
+        id: String,
+    },
+    Focus {
+        id: String,
+        browser_pid: Option<u32>,
+    },
+    OpenUrl {
+        id: String,
+        url: String,
+    },
+    Watch {
+        id: String,
+    },
+    CheckProxy {
+        key: u64,
+        config: Option<ProxyConfig>,
+        provider: GeoProvider,
+    },
     CheckUpdate,
     DetectEngines,
-    Size { id: String },
+    Size {
+        id: String,
+    },
+    /// Copy `source`'s browser data for `copy` (a new profile, saved once the copy is done).
+    Duplicate {
+        source: String,
+        copy: Box<Profile>,
+        mode: CloneMode,
+    },
 }
 
 pub enum Event {
@@ -46,6 +71,10 @@ pub enum Event {
     Size {
         id: String,
         bytes: u64,
+    },
+    Duplicated {
+        copy: Box<Profile>,
+        result: Result<(), String>,
     },
     Manager(ManagerCommand),
 }
@@ -168,7 +197,7 @@ async fn run(data: DataDir, ctx: egui::Context, mut rx: tmpsc::UnboundedReceiver
                 let slots = check_slots.clone();
                 tokio::spawn(async move {
                     let _slot = slots.acquire_owned().await;
-                    let result = net::lookup_geo(config.as_ref(), provider, Duration::from_secs(12)).await;
+                    let result = net::lookup_geo(config.as_ref(), provider, Duration::from_secs(12)).await.map_err(|e| e.message);
                     out.send(Event::ProxyChecked { key, result });
                 });
             }
@@ -184,6 +213,20 @@ async fn run(data: DataDir, ctx: egui::Context, mut rx: tmpsc::UnboundedReceiver
                 let dirs = vec![data.engines_dir()];
                 tokio::task::spawn_blocking(move || {
                     out.send(Event::Engines(engine::discover(&dirs)));
+                });
+            }
+            Cmd::Duplicate { source, copy, mode } => {
+                let out = out.clone();
+                let data = data.clone();
+                // Browser data can be gigabytes: never on the interface thread.
+                tokio::task::spawn_blocking(move || {
+                    let result = Store::open(data)
+                        .and_then(|store| {
+                            store.clone_browser_data(&source, &copy.id, mode)?;
+                            store.save_profile(&copy)
+                        })
+                        .map_err(|e| e.to_string());
+                    out.send(Event::Duplicated { copy, result });
                 });
             }
             Cmd::Size { id } => {

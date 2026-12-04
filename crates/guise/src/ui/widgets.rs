@@ -117,7 +117,8 @@ pub fn wrapped(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color3
 pub fn section_label(ui: &mut Ui, text: &str) {
     let p = pal();
     let font = theme::medium(font_size::XS);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    res.widget_info(|| WidgetInfo::labeled(egui::Role::Heading, true, text));
     let mut job = egui::text::LayoutJob::default();
     job.append(&text.to_uppercase(), 0.0, egui::TextFormat { font_id: font, color: p.text3, extra_letter_spacing: 0.8, ..Default::default() });
     let galley = ui.painter().layout_job(job);
@@ -154,6 +155,8 @@ pub struct Button<'a> {
     loading: bool,
     min_width: f32,
     full_width: bool,
+    /// Accessible name when the button shows no text.
+    name: &'a str,
     selected: bool,
 }
 
@@ -169,6 +172,7 @@ impl<'a> Button<'a> {
             loading: false,
             min_width: 0.0,
             full_width: false,
+            name: "",
             selected: false,
         }
     }
@@ -212,6 +216,11 @@ impl<'a> Button<'a> {
         self.min_width = w;
         self
     }
+    /// What assistive technology calls an icon-only button.
+    pub fn name(mut self, name: &'a str) -> Self {
+        self.name = name;
+        self
+    }
     pub fn full_width(mut self) -> Self {
         self.full_width = true;
         self
@@ -244,7 +253,8 @@ impl egui::Widget for Button<'_> {
         let sense = if self.enabled && !self.loading { Sense::click() } else { Sense::hover() };
         let (rect, res) = ui.allocate_exact_size(vec2(w, h), sense);
         let enabled = self.enabled;
-        res.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, self.label));
+        let name = if self.label.is_empty() { self.name } else { self.label };
+        res.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, name));
         if !ui.is_rect_visible(rect) {
             return res;
         }
@@ -416,7 +426,7 @@ impl<'a> Field<'a> {
                 ui.spacing_mut().item_spacing.y = space::S1 + 2.0;
                 ui.set_width(width);
                 let label_id = self.label.map(|l| label(ui, l, theme::medium(font_size::SM), p.text2).id);
-                let font = if self.mono { theme::mono(font_size::MD - 0.5) } else { theme::sans(font_size::MD) };
+                let font = if self.mono { theme::mono(font_size::MD) } else { theme::sans(font_size::MD) };
                 let rows = self.multiline.unwrap_or(1);
                 let h = if rows > 1 { (rows as f32) * 20.0 + 18.0 } else { height::MD };
                 let (outer, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
@@ -567,25 +577,30 @@ pub fn switch_control(ui: &mut Ui, on: &mut bool, accessible: &str) -> Response 
     res
 }
 
-/// A settings row: title and description on the left, switch on the right.
+/// A settings row: title and description on the left, switch on the right, both centred on
+/// the row however many lines the text takes.
 pub fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, description: &str) -> Response {
     let p = pal();
     let width = ui.available_width();
-
-    ui.horizontal(|ui| {
-        ui.set_width(width);
-        let text_w = width - 56.0;
-        ui.vertical(|ui| {
-            ui.set_width(text_w);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            label(ui, title, theme::medium(font_size::MD), p.text);
-            if !description.is_empty() {
-                wrapped(ui, description, theme::sans(font_size::SM), p.text3);
-            }
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| switch_control(ui, on, title)).inner
-    })
-    .inner
+    let switch_w = 40.0;
+    let text_w = (width - switch_w - space::S4).max(80.0);
+    let title_g = ui.painter().layout(title.to_string(), theme::medium(font_size::MD), p.text, text_w);
+    let desc_g = (!description.is_empty()).then(|| ui.painter().layout(description.to_string(), theme::sans(font_size::SM), p.text3, text_w));
+    let text_h = title_g.size().y + desc_g.as_ref().map(|g| 2.0 + g.size().y).unwrap_or(0.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, text_h.max(24.0) + space::S3 * 2.0), Sense::hover());
+    let top = rect.center().y - text_h / 2.0;
+    let title_h = title_g.size().y;
+    ui.painter().galley(pos2(rect.left(), top), title_g, p.text);
+    if let Some(g) = desc_g {
+        ui.painter().galley(pos2(rect.left(), top + title_h + 2.0), g, p.text3);
+    }
+    let sw = Rect::from_min_size(pos2(rect.right() - switch_w, rect.center().y - 12.0), vec2(switch_w, 24.0));
+    let res = ui.put(sw, |ui: &mut Ui| switch_control(ui, on, title));
+    if !description.is_empty() {
+        let d = description.to_string();
+        ui.ctx().accesskit_node_builder(res.id, |b| b.set_description(d));
+    }
+    res
 }
 
 /// A checkbox with a label. The tick draws itself from left to right.
@@ -642,6 +657,11 @@ pub fn paint_check(ui: &Ui, id: Id, b: Rect, on: bool, hovered: bool, focused: b
 /// One of 2-5 options. A pill slides between them on the smooth spring.
 pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &mut T, options: &[(T, &str)]) -> Response {
     segmented_ex(ui, id_salt, value, options, None, false)
+}
+
+/// A segmented control as wide as the column it is in.
+pub fn segmented_full<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &mut T, options: &[(T, &str)]) -> Response {
+    segmented_ex(ui, id_salt, value, options, None, true)
 }
 
 pub fn segmented_ex<T: PartialEq + Clone>(
@@ -803,7 +823,7 @@ pub fn tabs<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &mut T, opt
 pub fn paint_badge(ui: &Ui, rect: Rect, text: &str, tone: Tone, dot: bool) {
     let p = pal();
     let (fg, bg) = p.tone(tone);
-    let font = theme::medium(font_size::XS + 0.5);
+    let font = theme::medium(font_size::XS);
     let painter = ui.painter();
     painter.rect_filled(rect, cr(rect.height() / 2.0), bg);
     let mut x = rect.left() + space::S2;
@@ -815,7 +835,7 @@ pub fn paint_badge(ui: &Ui, rect: Rect, text: &str, tone: Tone, dot: bool) {
 }
 
 pub fn badge_width(ui: &Ui, text: &str, dot: bool) -> f32 {
-    text_width(ui, text, &theme::medium(font_size::XS + 0.5)) + if dot { 6.0 + space::S1 + 2.0 } else { 0.0 } + space::S2 * 2.0
+    text_width(ui, text, &theme::medium(font_size::XS)) + if dot { 6.0 + space::S1 + 2.0 } else { 0.0 } + space::S2 * 2.0
 }
 
 /// A filter chip. Draws its check when chosen and makes room for it.
@@ -973,8 +993,9 @@ pub fn callout(ui: &mut Ui, tone: Tone, icon: &str, title: &str, body: &str) {
     });
 }
 
-/// Empty state: what the thing is, and the one action that creates it.
-pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str, action: Option<&str>) -> bool {
+/// Empty state: what the thing is, and the one action that fixes it. `creates` puts a plus on
+/// the button, for actions that make something new.
+pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str, action: Option<&str>, creates: bool) -> bool {
     let p = pal();
     let mut clicked = false;
     ui.vertical_centered(|ui| {
@@ -996,7 +1017,8 @@ pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str, action: Opt
         });
         if let Some(a) = action {
             ui.add_space(space::S5);
-            if ui.add(Button::primary(a).icon("plus")).clicked() {
+            let b = if creates { Button::primary(a).icon("plus") } else { Button::new(a) };
+            if ui.add(b).clicked() {
                 clicked = true;
             }
         }
@@ -1045,8 +1067,9 @@ pub fn swatches(ui: &mut Ui, selected: &mut u8, colors: &[Color32], names: Optio
     res
 }
 
-/// `- 8 +` number control for small ranges.
-pub fn stepper(ui: &mut Ui, id_salt: &str, value: &mut u32, min: u32, max: u32, step: u32, suffix: &str) -> Response {
+/// `- 8 +` number control for small ranges. `label` names it for assistive technology.
+pub fn stepper(ui: &mut Ui, id_salt: &str, label: &str, value: &mut u32, range: std::ops::RangeInclusive<u32>, step: u32, suffix: &str) -> Response {
+    let (min, max) = (*range.start(), *range.end());
     let p = pal();
     let mut changed = false;
     let r = ui
@@ -1060,9 +1083,15 @@ pub fn stepper(ui: &mut Ui, id_salt: &str, value: &mut u32, min: u32, max: u32, 
                     changed = true;
                 }
                 let text = format!("{value}{suffix}");
-                let (r, _) = ui
-                    .allocate_exact_size(vec2(text_width(ui, &text, &theme::mono(font_size::MD)).max(28.0) + space::S4, height::SM), Sense::hover());
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, text, theme::mono(font_size::MD), p.text);
+                let font = theme::sans(font_size::MD);
+                let (r, shown) = ui.allocate_exact_size(vec2(text_width(ui, &text, &font).max(28.0) + space::S4, height::SM), Sense::hover());
+                let current = *value as f64;
+                shown.widget_info(|| {
+                    let mut info = WidgetInfo::labeled(egui::Role::SpinButton, true, label);
+                    info.value = Some(current);
+                    info
+                });
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font, p.text);
                 if ui.add_enabled(*value < max, IconBtn("plus", "Increase")).clicked() {
                     *value = (*value + step).min(max);
                     changed = true;
@@ -1110,6 +1139,16 @@ pub fn popup_is_open(ctx: &Context, id: Id) -> bool {
     ctx.data(|d| d.get_temp::<PopupState>(id).map(|s| s.open).unwrap_or(false))
 }
 
+fn popup_stamp_id() -> Id {
+    Id::unique("guise-open-popup-pass")
+}
+
+/// True if any list or menu was open this frame or the last one. Overlays leave Escape to it.
+pub fn any_popup_open(ctx: &Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(popup_stamp_id())).is_some_and(|p| p + 1 >= pass)
+}
+
 pub fn popup_set(ctx: &Context, id: Id, open: bool) {
     let now = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
@@ -1121,23 +1160,40 @@ pub fn popup_set(ctx: &Context, id: Id, open: bool) {
     });
 }
 
-/// Draw a popup surface anchored under (or above) `anchor`. Returns the content result and
-/// whether the popup should stay open.
+/// Draw a popup surface anchored under (or above) `anchor`, on whichever side has room. It is
+/// never taller than the window: its rows scroll instead. Returns the content's result.
 pub fn popup<R>(ctx: &Context, id: Id, anchor: Rect, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    popup_capped(ctx, id, anchor, width, f32::INFINITY, add)
+}
+
+/// [`popup`] with a height limit, for long lists.
+pub fn popup_capped<R>(ctx: &Context, id: Id, anchor: Rect, width: f32, max_height: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let open = popup_is_open(ctx, id);
     let t = eased(ctx, id.with("anim"), open, ease::ENTER, duration::D3);
     if !open && t <= 0.001 {
         return None;
     }
+    if open {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(popup_stamp_id(), pass));
+    }
     let p = pal();
     let screen = ctx.content_rect();
-    let below = anchor.bottom() + 6.0;
-    let est_h = ctx.data(|d| d.get_temp::<f32>(id.with("h"))).unwrap_or(200.0);
-    let flip = below + est_h > screen.bottom() - 8.0 && anchor.top() - est_h - 6.0 > screen.top() + 8.0;
-    let x = anchor.left().min(screen.right() - width - 8.0).max(screen.left() + 8.0);
-    let y = if flip { anchor.top() - 6.0 - est_h } else { below };
-    let offset = (1.0 - t) * if flip { 4.0 } else { -4.0 };
-    let area = egui::Area::new(id.with("area")).order(Order::Foreground).fixed_pos(pos2(x, y + offset)).constrain(false).show(ctx, |ui| {
+    let margin = 8.0;
+    let gap = 6.0;
+    // The content's natural height, measured last frame (frame padding included).
+    let natural = ctx.data(|d| d.get_temp::<f32>(id.with("h"))).unwrap_or(200.0) + 10.0;
+    let room_below = screen.bottom() - margin - (anchor.bottom() + gap);
+    let room_above = anchor.top() - gap - (screen.top() + margin);
+    let above = natural > room_below && room_above > room_below;
+    let room = if above { room_above } else { room_below };
+    let height = natural.min(room.max(64.0)).min(max_height);
+    let x = anchor.left().min(screen.right() - width - margin).max(screen.left() + margin);
+    let y =
+        if above { (anchor.top() - gap - height).max(screen.top() + margin) } else { (anchor.bottom() + gap).min(screen.bottom() - margin - height) };
+    let offset = (1.0 - t) * if above { 4.0 } else { -4.0 };
+    // Above dialogs and drawers, which keep the keyboard to themselves otherwise.
+    let area = egui::Area::new(id.with("area")).order(Order::Tooltip).fixed_pos(pos2(x, y + offset)).constrain(false).show(ctx, |ui| {
         ui.multiply_opacity(t);
         let frame = egui::Frame::new()
             .fill(p.surface2)
@@ -1149,18 +1205,27 @@ pub fn popup<R>(ctx: &Context, id: Id, anchor: Rect, width: f32, add: impl FnOnc
             .show(ui, |ui| {
                 ui.set_width(width - 8.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                add(ui)
+                // The area offers last frame's size; a minimum lets the list grow to what it needs.
+                let out = egui::ScrollArea::vertical()
+                    .id_salt(id.with("scroll"))
+                    .max_height(height - 10.0)
+                    .min_scrolled_height(height - 10.0)
+                    .auto_shrink([false, true])
+                    .show(ui, add);
+                ctx.data_mut(|d| d.insert_temp(id.with("h"), out.content_size.y));
+                out.inner
             })
             .inner
     });
-    ctx.data_mut(|d| d.insert_temp(id.with("h"), area.response.rect.height()));
     if open {
-        // Close on Escape or on a click anywhere else (but not the click that opened it).
+        // Close on Escape (taking the key, so a dialog underneath stays open) or on a click
+        // anywhere else (but not the click that opened it).
         let opened_at = ctx.data(|d| d.get_temp::<PopupState>(id).map(|s| s.opened_at).unwrap_or(0.0));
         let now = ctx.input(|i| i.time);
         let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
             && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pos| !area.response.rect.contains(pos) && !anchor.contains(pos));
-        if ctx.input(|i| i.key_pressed(Key::Escape)) || (clicked_outside && now - opened_at > 0.05) {
+        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        if escape || (clicked_outside && now - opened_at > 0.05) {
             popup_set(ctx, id, false);
         }
     }
@@ -1171,6 +1236,7 @@ pub fn popup<R>(ctx: &Context, id: Id, anchor: Rect, width: f32, add: impl FnOnc
 pub fn select<T: PartialEq + Clone>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
     value: &mut T,
     options: &[(T, String)],
     width: f32,
@@ -1182,7 +1248,12 @@ pub fn select<T: PartialEq + Clone>(
     let open = popup_is_open(ui.ctx(), id);
     let (rect, mut res) = ui.allocate_exact_size(vec2(width, height::MD), Sense::click());
     let rtext = text.clone();
-    res.widget_info(|| WidgetInfo::labeled(egui::Role::ComboBox, true, &rtext));
+    res.widget_info(|| {
+        // Named by what it sets; the choice is its value.
+        let mut info = WidgetInfo::labeled(egui::Role::ComboBox, true, label);
+        info.current_text_value = Some(rtext.clone());
+        info
+    });
     let hover = eased(ui.ctx(), id.with("h"), res.hovered() || open, ease::ENTER, duration::D2);
     let painter = ui.painter();
     painter.rect(
@@ -1236,16 +1307,19 @@ pub fn select<T: PartialEq + Clone>(
         }
     }
     let highlight = ui.ctx().data(|d| d.get_temp::<PopupState>(id).map(|s| s.highlight).unwrap_or(0));
-    let picked = popup(ui.ctx(), id, rect, width.max(180.0), |ui| {
+    let moved = ui.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp));
+    let just_opened = !open && popup_is_open(ui.ctx(), id);
+    let picked = popup_capped(ui.ctx(), id, rect, width.max(180.0), 330.0, |ui| {
         let mut picked = None;
-        egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-            for (i, (_, l)) in options.iter().enumerate() {
-                let r = menu_row(ui, None, l, None, Some(current == Some(i)), i == highlight, Tone::Neutral);
-                if r.clicked() {
-                    picked = Some(i);
-                }
+        for (i, (_, l)) in options.iter().enumerate() {
+            let r = menu_row(ui, None, l, None, Some(current == Some(i)), i == highlight, Tone::Neutral);
+            if i == highlight && (moved || just_opened) {
+                r.scroll_to_me(None);
             }
-        });
+            if r.clicked() {
+                picked = Some(i);
+            }
+        }
         picked
     })
     .flatten();

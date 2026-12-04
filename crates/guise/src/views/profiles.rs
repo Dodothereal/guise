@@ -47,23 +47,43 @@ pub fn fmt_uptime(secs: i64) -> String {
     }
 }
 
-/// What a page shows for a profile's state.
-pub fn status_of(app: &App, id: &str) -> (String, Tone, bool) {
+/// What a page shows for a profile's state: a label, its tone, whether it has a dot, and the
+/// detail shown on hover.
+pub struct Status {
+    pub label: String,
+    pub tone: Tone,
+    pub dot: bool,
+    /// In progress (starting or stopping): shown with a spinner.
+    pub busy: bool,
+    pub detail: Option<String>,
+}
+
+pub fn status(app: &App, id: &str) -> Status {
+    let failed = |e: String| Status {
+        label: if e.contains("crashed") { "Crashed".into() } else { "Failed".into() },
+        tone: Tone::Danger,
+        dot: true,
+        busy: false,
+        detail: Some(e),
+    };
+    let plain = |label: &str, tone: Tone, busy: bool| Status { label: label.into(), tone, dot: false, busy, detail: None };
     match app.run(id) {
         Some(r) => match r.state {
-            RunState::Starting => ("Starting".into(), Tone::Info, false),
-            RunState::Running => ("Running".into(), Tone::Ok, true),
-            RunState::Stopping => ("Stopping".into(), Tone::Warn, false),
-            RunState::Exited if r.error.is_some() => ("Failed".into(), Tone::Danger, true),
-            RunState::Exited => ("Stopped".into(), Tone::Neutral, false),
+            RunState::Starting => plain("Starting", Tone::Info, true),
+            RunState::Running => match &r.warning {
+                Some(w) => Status { label: "Running".into(), tone: Tone::Warn, dot: true, busy: false, detail: Some(w.clone()) },
+                None => Status { label: "Running".into(), tone: Tone::Ok, dot: true, busy: false, detail: None },
+            },
+            RunState::Stopping => plain("Stopping", Tone::Warn, true),
+            RunState::Exited => match &r.error {
+                Some(e) => failed(e.clone()),
+                None => plain("Stopped", Tone::Neutral, false),
+            },
         },
-        None => {
-            if app.stats.get(id).and_then(|s| s.last_error.as_ref()).is_some() {
-                ("Failed".into(), Tone::Danger, true)
-            } else {
-                ("Stopped".into(), Tone::Neutral, false)
-            }
-        }
+        None => match app.stats.get(id).and_then(|s| s.last_error.clone()) {
+            Some(e) => failed(e),
+            None => plain("Stopped", Tone::Neutral, false),
+        },
     }
 }
 
@@ -92,6 +112,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.add_space(space::S2);
         }
         w::label(ui, &title, theme::display(font_size::X2XL), p.text);
+        if let Some(gid) = app.group_filter.clone() {
+            // A group's own settings sit next to its name.
+            ui.add_space(space::S1);
+            let edit = w::icon_button(ui, "edit", "Edit group");
+            if edit.clicked() {
+                app.dialog = Some(Dialog::edit_group(app, &gid, Some(edit.rect)));
+            }
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let new = ui.add(Button::primary("New profile").icon("plus"));
             if new.clicked() {
@@ -110,13 +138,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if menu_row(ui, Some("download"), "Import proxies…", None, None, false, Tone::Neutral).clicked() {
                     app.dialog = Some(Dialog::import_proxies(Some(more.rect)));
                 }
-                if app.group_filter.is_some() && menu_row(ui, Some("edit"), "Edit group…", None, None, false, Tone::Neutral).clicked() {
-                    let gid = app.group_filter.clone().unwrap_or_default();
-                    app.dialog = Some(Dialog::edit_group(app, &gid, Some(more.rect)));
-                }
             });
             ui.add_space(space::S2);
-            let palette = ui.add(Button::ghost("").icon("search"));
+            let palette = ui.add(Button::ghost("").name("Find anything").icon("search"));
             if palette.clicked() {
                 app.palette.toggle();
             }
@@ -151,7 +175,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             } else {
                 ("No profiles here".to_string(), "Change the filter to see your other profiles.".to_string(), "Show all")
             };
-            if w::empty_state(ui, "search", &title, &body, Some(action)) {
+            if w::empty_state(ui, "search", &title, &body, Some(action), group_name.is_some() && q.is_empty()) {
                 if !q.is_empty() {
                     app.search.clear();
                 } else if group_name.is_some() {
@@ -326,11 +350,24 @@ fn view_controls(app: &mut App, ui: &mut Ui) {
         (SortKey::Created, "Date created".to_string()),
         (SortKey::Status, "Running first".to_string()),
     ];
-    if w::select(ui, "sort", &mut sort, &options, 150.0).changed() {
+    if w::select(ui, "sort", "Sort by", &mut sort, &options, 150.0).changed() {
         app.settings.sort = sort;
         app.settings.sort_desc = !matches!(sort, SortKey::Name);
         app.save_settings();
     }
+}
+
+/// Width of a small button, as `Button` lays it out.
+fn small_button_width(ui: &Ui, label: &str, icon: bool, trailing: bool) -> f32 {
+    let text_w = if label.is_empty() { 0.0 } else { w::text_width(ui, label, &theme::medium(font_size::SM)) };
+    let mut content = text_w;
+    if icon {
+        content += 14.0 + if text_w > 0.0 { space::S2 } else { 0.0 };
+    }
+    if trailing {
+        content += 14.0 + space::S2;
+    }
+    content + 2.0 * if label.is_empty() { (height::SM - 14.0) / 2.0 } else { space::S3 }
 }
 
 fn bulk_bar(app: &mut App, ui: &mut Ui) {
@@ -339,10 +376,26 @@ fn bulk_bar(app: &mut App, ui: &mut Ui) {
     let n = ids.len();
     let any_live = ids.iter().any(|i| app.is_live(i));
     let any_stopped = ids.iter().any(|i| !app.is_live(i));
-    // Narrow windows get icon-only actions (with tooltips) so the bar never overflows.
-    let compact = ui.available_width() < 980.0;
-    let label = |text: &'static str| if compact { "" } else { text };
     let width = ui.available_width();
+    // Labels stay on as long as they fit: first the less common actions fold into "More", then
+    // (in very narrow windows) the main ones lose their words but keep their names and tooltips.
+    let gap = ui.spacing().item_spacing.x;
+    let count = format!("{n} selected");
+    let fixed = 32.0 + w::text_width(ui, &count, &theme::medium(font_size::MD)) + space::S4 + 24.0 + gap * 4.0;
+    let main: f32 = [("Launch", false), ("Stop", false), ("Delete", false)].iter().map(|(l, t)| small_button_width(ui, l, true, *t) + gap).sum();
+    let extra: f32 = [("Move to group", true), ("Assign proxies", false), ("Open a page", false)]
+        .iter()
+        .map(|(l, t)| small_button_width(ui, l, true, *t) + gap)
+        .sum();
+    let more_w = small_button_width(ui, "More", true, true) + gap;
+    let (labels, fold) = if fixed + main + extra <= width {
+        (true, false)
+    } else if fixed + main + more_w <= width {
+        (true, true)
+    } else {
+        (false, true)
+    };
+    let label = |text: &'static str| if labels { text } else { "" };
     egui::Frame::new().fill(p.accent_soft).corner_radius(cr(radius::R2)).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
         ui.set_width(width - 12.0);
         ui.horizontal(|ui| {
@@ -350,23 +403,17 @@ fn bulk_bar(app: &mut App, ui: &mut Ui) {
             if w::icon_button(ui, "x", "Clear selection").clicked() {
                 app.selection.clear();
             }
-            w::label(ui, format!("{n} selected"), theme::medium(font_size::MD), p.text);
+            w::label(ui, count.clone(), theme::medium(font_size::MD), p.text);
             ui.add_space(space::S4);
-            if ui.add(Button::new(label("Launch")).icon("play").small().enabled(any_stopped)).on_hover_text("Launch").clicked() {
+            if ui.add(Button::new(label("Launch")).name("Launch").icon("play").small().enabled(any_stopped)).on_hover_text("Launch").clicked() {
                 app.launch_many(ids.clone());
             }
-            if ui.add(Button::new(label("Stop")).icon("power").small().enabled(any_live)).on_hover_text("Stop").clicked() {
+            if ui.add(Button::new(label("Stop")).name("Stop").icon("power").small().enabled(any_live)).on_hover_text("Stop").clicked() {
                 for id in &ids {
                     app.stop(id);
                 }
             }
-            let group_btn = if compact {
-                ui.add(Button::new("").icon("folder").small()).on_hover_text("Move to group")
-            } else {
-                ui.add(Button::new("Move to group").icon("folder").trailing("chevron-down").small())
-            };
-            let menu_id = Id::unique("bulk-group-menu");
-            w::menu(ui, menu_id, &group_btn, 220.0, |ui| {
+            let group_rows = |app: &mut App, ui: &mut Ui, anchor: Rect| {
                 if menu_row(ui, None, "No group", None, None, false, Tone::Neutral).clicked() {
                     move_to_group(app, &ids, None);
                 }
@@ -376,19 +423,41 @@ fn bulk_bar(app: &mut App, ui: &mut Ui) {
                         move_to_group(app, &ids, Some(gid));
                     }
                 }
-                menu_separator(ui);
                 if menu_row(ui, Some("plus"), "New group…", None, None, false, Tone::Neutral).clicked() {
-                    app.dialog = Some(Dialog::new_group(app, Some(group_btn.rect), ids.clone()));
+                    app.dialog = Some(Dialog::new_group(app, Some(anchor), ids.clone()));
                 }
-            });
-            if ui.add(Button::new(label("Assign proxies")).icon("globe").small()).on_hover_text("Assign proxies").clicked() {
-                app.dialog = Some(Dialog::assign_proxies(ids.clone()));
-            }
-            if ui.add(Button::new(label("Open a page")).icon("external").small()).on_hover_text("Open a page in each").clicked() {
-                app.dialog = Some(Dialog::OpenPage { ids: ids.clone(), url: String::new() });
+            };
+            if fold {
+                let more = if labels {
+                    ui.add(Button::new("More").icon("more").trailing("chevron-down").small())
+                } else {
+                    ui.add(Button::new("").name("More actions").icon("more").small()).on_hover_text("More actions")
+                };
+                let anchor = more.rect;
+                w::menu(ui, Id::unique("bulk-more-menu"), &more, 240.0, |ui| {
+                    if menu_row(ui, Some("globe"), "Assign proxies…", None, None, false, Tone::Neutral).clicked() {
+                        app.dialog = Some(Dialog::assign_proxies(ids.clone()));
+                    }
+                    if menu_row(ui, Some("external"), "Open a page in each…", None, None, false, Tone::Neutral).clicked() {
+                        app.dialog = Some(Dialog::OpenPage { ids: ids.clone(), url: String::new() });
+                    }
+                    menu_separator(ui);
+                    w::section_label(ui, "Move to group");
+                    group_rows(app, ui, anchor);
+                });
+            } else {
+                let group_btn = ui.add(Button::new("Move to group").icon("folder").trailing("chevron-down").small());
+                let anchor = group_btn.rect;
+                w::menu(ui, Id::unique("bulk-group-menu"), &group_btn, 220.0, |ui| group_rows(app, ui, anchor));
+                if ui.add(Button::new("Assign proxies").icon("globe").small()).clicked() {
+                    app.dialog = Some(Dialog::assign_proxies(ids.clone()));
+                }
+                if ui.add(Button::new("Open a page").icon("external").small()).on_hover_text("Open a page in each").clicked() {
+                    app.dialog = Some(Dialog::OpenPage { ids: ids.clone(), url: String::new() });
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let del = ui.add(Button::danger(label("Delete")).icon("trash").small()).on_hover_text("Delete");
+                let del = ui.add(Button::danger(label("Delete")).name("Delete").icon("trash").small()).on_hover_text("Delete");
                 if del.clicked() {
                     app.dialog = Some(Dialog::ConfirmDelete { ids: ids.clone(), origin: Some(del.rect) });
                 }
@@ -495,6 +564,7 @@ fn table(app: &mut App, ui: &mut Ui, indices: &[usize]) {
         if *col == Col::Check {
             let b = Rect::from_center_size(cell.center(), vec2(18.0, 18.0));
             let resp = ui.interact(b.expand(4.0), Id::unique("check-all"), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, all_selected, "Select all profiles"));
             w::paint_check(ui, resp.id, b, all_selected, resp.hovered(), resp.has_focus(), some_selected && !all_selected);
             if resp.clicked() {
                 if all_selected {
@@ -522,6 +592,10 @@ fn table(app: &mut App, ui: &mut Ui, indices: &[usize]) {
                     Id::unique(("sort", title)),
                     Sense::click(),
                 );
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Sort by {}", title.to_lowercase())));
+                if resp.has_focus() {
+                    ui.painter().rect_stroke(resp.rect.expand(1.0), cr(radius::R1 + 1.0), Stroke::new(2.0, p.accent_ring), StrokeKind::Outside);
+                }
                 if resp.hovered() {
                     ui.painter().rect_filled(resp.rect, cr(radius::R1), p.field);
                 }
@@ -582,6 +656,7 @@ fn row(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, cols: &[(Col, 
     let id = profile.id.clone();
     let resp = ui.interact(rect, ui.scope_id().with("row"), Sense::click());
     let selected = app.selection.contains(&id);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, selected, &profile.name));
     let hover = eased(ui.ctx(), resp.id.with("h"), resp.hovered(), ease::ENTER, duration::D2);
     let painter = ui.painter().clone();
     if selected {
@@ -603,6 +678,7 @@ fn row(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, cols: &[(Col, 
             Col::Check => {
                 let b = Rect::from_center_size(cell.center(), vec2(18.0, 18.0));
                 let c = ui.interact(b.expand(5.0), ui.scope_id().with("check"), Sense::click());
+                c.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, selected, format!("Select {}", profile.name)));
                 if selected || hover > 0.05 || !app.selection.is_empty() || c.has_focus() {
                     w::paint_check(ui, c.id, b, selected, c.hovered(), c.has_focus(), false);
                 }
@@ -648,12 +724,23 @@ fn row(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, cols: &[(Col, 
                 }
             }
             Col::Status => {
-                let (label, tone, dot) = status_of(app, &id);
+                let st = status(app, &id);
+                let (label, tone, dot) = (st.label.clone(), st.tone, st.dot);
                 let bw = w::badge_width(ui, &label, dot || tone == Tone::Info);
                 let br = Rect::from_min_size(pos2(cell.left() + space::S2, cy - 11.0), vec2(bw, 22.0));
-                if tone == Tone::Info || tone == Tone::Warn {
+                if st.busy {
                     paint_badge(ui, br, &label, tone, false);
                     w::spinner_at(ui, pos2(br.right() + 12.0, cy), 5.0, p.tone(tone).0);
+                } else if tone == Tone::Warn {
+                    // Running, with a problem that lasts (the proxy stopped working, say).
+                    paint_badge(ui, br, &label, tone, true);
+                    icons::paint(&painter, "alert", Rect::from_center_size(pos2(br.right() + 12.0, cy), vec2(14.0, 14.0)), p.warn);
+                    let hr = ui.interact(
+                        br.union(Rect::from_center_size(pos2(br.right() + 12.0, cy), vec2(16.0, 16.0))),
+                        ui.scope_id().with("warn"),
+                        Sense::hover(),
+                    );
+                    hr.on_hover_text(st.detail.clone().unwrap_or_default());
                 } else if tone == Tone::Neutral {
                     painter.text(pos2(cell.left() + space::S2, cy), Align2::LEFT_CENTER, label, theme::sans(font_size::SM), p.text3);
                 } else {
@@ -695,7 +782,7 @@ fn row(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, cols: &[(Col, 
                         cell.width() - 30.0,
                     );
                 } else {
-                    painter.text(pos2(cell.left() + space::S2, cy), Align2::LEFT_CENTER, "—", theme::sans(font_size::SM), p.text3);
+                    painter.text(pos2(cell.left() + space::S2, cy), Align2::LEFT_CENTER, "No group", theme::sans(font_size::SM), p.text3);
                 }
             }
             Col::Proxy => {
@@ -727,21 +814,17 @@ fn row(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, cols: &[(Col, 
                                 [g.city.as_str(), g.country.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ");
                             hr.on_hover_text(format!("Exits in {place}\n{}  {}", g.ip, g.timezone));
                         }
-                        let shown = saved_label.unwrap_or(t);
-                        paint_text_clipped(
-                            ui,
-                            pos2(tx, cy),
-                            Align2::LEFT_CENTER,
-                            &shown,
-                            theme::mono(font_size::SM - 0.5),
-                            p.text2,
-                            cell.right() - tx - space::S2,
-                        );
+                        // A saved proxy's name reads as text; a bare address as an address.
+                        let (shown, font) = match saved_label {
+                            Some(l) => (l, theme::sans(font_size::SM)),
+                            None => (t, theme::mono(font_size::SM)),
+                        };
+                        paint_text_clipped(ui, pos2(tx, cy), Align2::LEFT_CENTER, &shown, font, p.text2, cell.right() - tx - space::S2);
                     }
                 }
             }
             Col::Identity => {
-                let s = fingerprint::summary(&profile.fingerprint, app.host_renderer());
+                let s = fingerprint::summary(&profile.fingerprint, &app.facts);
                 paint_text_clipped(
                     ui,
                     pos2(cell.left() + space::S2, cy),
@@ -787,6 +870,12 @@ fn row(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, cols: &[(Col, 
                     Some(RunState::Stopping) => ui.put(main_r, Button::new("Stopping").small().full_width().loading(true)),
                     _ => ui.put(main_r, Button::new("Launch").icon("play").small().full_width()),
                 };
+                let verb = match state {
+                    Some(RunState::Running) | Some(RunState::Starting) => "Stop",
+                    Some(RunState::Stopping) => "Stopping",
+                    _ => "Launch",
+                };
+                let main = main.accessible_name(format!("{verb} {}", profile.name));
                 if main.clicked() {
                     match state {
                         Some(RunState::Running) | Some(RunState::Starting) => actions.push(RowAction::Stop(id.clone())),
@@ -794,7 +883,7 @@ fn row(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, cols: &[(Col, 
                         _ => actions.push(RowAction::Launch(id.clone())),
                     }
                 }
-                let more = ui.put(more_r, MoreButton);
+                let more = ui.put(more_r, MoreButton).accessible_name(format!("More actions for {}", profile.name));
                 if more.clicked() {
                     actions.push(RowAction::Menu(id.clone(), more.rect));
                 }
@@ -862,7 +951,7 @@ fn row_menu(app: &mut App, ui: &mut Ui, profile: &Profile) {
         if menu_row(ui, Some("edit"), "Edit", None, None, false, Tone::Neutral).clicked() {
             act = Some("edit");
         }
-        if menu_row(ui, Some("copy"), "Duplicate…", None, None, false, Tone::Neutral).clicked() {
+        if menu_row(ui, Some("layers"), "Duplicate…", None, None, false, Tone::Neutral).clicked() {
             act = Some("clone");
         }
         if menu_row(ui, Some("pin"), if profile.pinned { "Unpin" } else { "Pin to top" }, None, None, false, Tone::Neutral).clicked() {
@@ -872,7 +961,7 @@ fn row_menu(app: &mut App, ui: &mut Ui, profile: &Profile) {
         if menu_row(ui, Some("folder"), "Show data folder", None, None, false, Tone::Neutral).clicked() {
             act = Some("reveal");
         }
-        if menu_row(ui, Some("type"), "Copy profile ID", None, None, false, Tone::Neutral).clicked() {
+        if menu_row(ui, Some("copy"), "Copy profile ID", None, None, false, Tone::Neutral).clicked() {
             act = Some("copy-id");
         }
         ui.add_enabled_ui(!live, |ui| {
@@ -1009,6 +1098,7 @@ fn grid_card(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, actions:
     let id = profile.id.clone();
     let resp = ui.interact(rect, ui.scope_id().with("card"), Sense::click());
     let selected = app.selection.contains(&id);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &profile.name));
     let hover = eased(ui.ctx(), resp.id.with("h"), resp.hovered(), ease::ENTER, duration::D2);
     let painter = ui.painter().clone();
     painter.rect(
@@ -1021,12 +1111,28 @@ fn grid_card(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, actions:
     let pad = space::S4;
     let a = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(40.0, 40.0));
     paint_avatar(ui, a, &profile.name, p.tag(profile.color));
-    let (label, tone, dot) = status_of(app, &id);
-    let bw = w::badge_width(ui, &label, dot);
-    paint_badge(ui, Rect::from_min_size(pos2(rect.right() - pad - bw, rect.top() + pad + 9.0), vec2(bw, 22.0)), &label, tone, dot);
+    let st = status(app, &id);
+    let (label, tone, dot) = (st.label.clone(), st.tone, st.dot);
+    let bw = if tone == Tone::Neutral { w::text_width(ui, &label, &theme::sans(font_size::SM)) } else { w::badge_width(ui, &label, dot) };
+    let br = Rect::from_min_size(pos2(rect.right() - pad - bw, rect.top() + pad + 9.0), vec2(bw, 22.0));
+    if tone == Tone::Neutral {
+        // Stopped reads as plain text, as in the table.
+        painter.text(pos2(br.right(), br.center().y), Align2::RIGHT_CENTER, &label, theme::sans(font_size::SM), p.text3);
+    } else {
+        paint_badge(ui, br, &label, tone, dot && !st.busy);
+        if let Some(d) = st.detail.clone() {
+            ui.interact(br, ui.scope_id().with("status"), Sense::hover()).on_hover_text(d);
+        }
+    }
     let tx = a.right() + space::S3;
-    let max = rect.right() - pad - bw - space::S2 - tx;
-    paint_text_clipped(ui, pos2(tx, a.top() + 10.0), Align2::LEFT_CENTER, &profile.name, theme::medium(font_size::MD), p.text, max);
+    let pin_w = if profile.pinned { 18.0 } else { 0.0 };
+    let max = rect.right() - pad - bw - space::S2 - tx - pin_w;
+    let name_w = paint_text_clipped(ui, pos2(tx, a.top() + 10.0), Align2::LEFT_CENTER, &profile.name, theme::medium(font_size::MD), p.text, max);
+    if profile.pinned {
+        let pin = Rect::from_center_size(pos2(tx + name_w + 11.0, a.top() + 10.0), vec2(13.0, 13.0));
+        icons::paint(&painter, "pin", pin, p.text3);
+        ui.interact(pin.expand(2.0), ui.scope_id().with("pinned"), Sense::hover()).on_hover_text("Pinned");
+    }
     let group = app.group_name(&profile.group).unwrap_or("No group").to_string();
     paint_text_clipped(ui, pos2(tx, a.top() + 30.0), Align2::LEFT_CENTER, &group, theme::sans(font_size::SM), p.text3, max);
     let proxy = match &profile.proxy {
@@ -1056,7 +1162,7 @@ fn grid_card(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, actions:
         rect.width() - pad * 2.0 - 20.0,
     );
     icons::paint(&painter, "cpu", Rect::from_min_size(pos2(rect.left() + pad, y + 22.0), vec2(14.0, 14.0)), p.text3);
-    let summary = fingerprint::summary(&profile.fingerprint, app.host_renderer());
+    let summary = fingerprint::summary(&profile.fingerprint, &app.facts);
     paint_text_clipped(
         ui,
         pos2(rect.left() + pad + 20.0, y + 29.0),
@@ -1075,6 +1181,12 @@ fn grid_card(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, actions:
         Some(RunState::Stopping) => ui.put(main_r, Button::new("Stopping").small().full_width().loading(true)),
         _ => ui.put(main_r, Button::new("Launch").icon("play").small().full_width()),
     };
+    let verb = match state {
+        Some(RunState::Running) | Some(RunState::Starting) => "Stop",
+        Some(RunState::Stopping) => "Stopping",
+        _ => "Launch",
+    };
+    let main = main.accessible_name(format!("{verb} {}", profile.name));
     if main.clicked() {
         match state {
             Some(RunState::Running) | Some(RunState::Starting) => actions.push(RowAction::Stop(id.clone())),
@@ -1082,7 +1194,7 @@ fn grid_card(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, actions:
             _ => actions.push(RowAction::Launch(id.clone())),
         }
     }
-    let more = ui.put(more_r, MoreButton);
+    let more = ui.put(more_r, MoreButton).accessible_name(format!("More actions for {}", profile.name));
     if more.clicked() {
         actions.push(RowAction::Menu(id.clone(), more.rect));
     }

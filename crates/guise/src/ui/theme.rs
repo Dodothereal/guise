@@ -67,11 +67,13 @@ pub struct Palette {
 fn accent_base(a: AccentPref) -> (Rgba, Rgba) {
     match a {
         AccentPref::Ember => (color::ACCENT.dark, color::ACCENT.light),
-        AccentPref::Iris => (Rgba(0.69, 0.58, 0.99, 1.0), Rgba(0.43, 0.2, 0.85, 1.0)),
-        AccentPref::Azure => (Rgba(0.42, 0.68, 0.99, 1.0), Rgba(0.09, 0.33, 0.82, 1.0)),
-        AccentPref::Jade => (Rgba(0.3, 0.84, 0.62, 1.0), Rgba(0.0, 0.47, 0.31, 1.0)),
-        AccentPref::Rose => (Rgba(0.99, 0.47, 0.56, 1.0), Rgba(0.76, 0.08, 0.25, 1.0)),
-        AccentPref::Gold => (Rgba(0.96, 0.77, 0.27, 1.0), Rgba(0.6, 0.36, 0.0, 1.0)),
+        // Hues kept clear of the status colours (green ok, yellow warning, red danger, sky-blue
+        // info), so a selection never reads as a status.
+        AccentPref::Iris => (Rgba(0.66, 0.56, 1.0, 1.0), Rgba(0.42, 0.22, 0.86, 1.0)),
+        AccentPref::Azure => (Rgba(0.5, 0.6, 1.0, 1.0), Rgba(0.17, 0.3, 0.86, 1.0)),
+        AccentPref::Jade => (Rgba(0.24, 0.8, 0.78, 1.0), Rgba(0.0, 0.43, 0.45, 1.0)),
+        AccentPref::Rose => (Rgba(0.94, 0.5, 0.86, 1.0), Rgba(0.64, 0.12, 0.52, 1.0)),
+        AccentPref::Gold => (Rgba(0.7, 0.86, 0.3, 1.0), Rgba(0.29, 0.43, 0.0, 1.0)),
         AccentPref::Graphite => (Rgba(0.9, 0.89, 0.88, 1.0), Rgba(0.17, 0.15, 0.14, 1.0)),
     }
 }
@@ -312,6 +314,8 @@ pub fn apply_style(ctx: &egui::Context, p: &Palette) {
         s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = true;
         s.spacing.scroll.bar_inner_margin = 4.0;
+        // A clear fade where a list or dialog continues out of view.
+        s.spacing.scroll.fade = egui::style::ScrollFadeStyle { strength: 0.9, size: 28.0 };
         s.spacing.tooltip_width = 320.0;
         s.interaction.tooltip_delay = 0.35;
         s.interaction.selectable_labels = false;
@@ -338,7 +342,7 @@ mod tests {
                 let lt = Rgba(p.text_on_accent.r() as f32 / 255.0, p.text_on_accent.g() as f32 / 255.0, p.text_on_accent.b() as f32 / 255.0, 1.0)
                     .luminance();
                 let contrast = (la.max(lt) + 0.05) / (la.min(lt) + 0.05);
-                assert!(contrast >= 3.0, "{a:?} {t:?} contrast {contrast}");
+                assert!(contrast >= 4.5, "{a:?} {t:?} contrast {contrast}");
             }
         }
     }

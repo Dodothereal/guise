@@ -102,9 +102,13 @@ pub fn show(app: &mut App, ui: &mut Ui, collapsed: bool) {
         ui.painter().text(pos2(brand.left() + 40.0, brand.center().y), Align2::LEFT_CENTER, "Guise", theme::display(19.0), p.text);
         let btn = Rect::from_center_size(pos2(brand.right() - 14.0, brand.center().y), vec2(28.0, 28.0));
         let resp = ui.interact(btn, ui.scope_id().with("collapse"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Collapse sidebar"));
         let hov = resp.hovered();
         if hov {
             ui.painter().rect_filled(btn, cr(radius::R2), p.field);
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(btn.expand(1.0), cr(radius::R2 + 1.0), Stroke::new(2.0, p.accent_ring), StrokeKind::Outside);
         }
         icons::paint(ui.painter(), "sidebar", Rect::from_center_size(btn.center(), vec2(16.0, 16.0)), if hov { p.text } else { p.text3 });
         if resp.clicked() {
@@ -115,6 +119,10 @@ pub fn show(app: &mut App, ui: &mut Ui, collapsed: bool) {
     }
     if collapsed && app.settings.sidebar_collapsed {
         let resp = ui.interact(brand, ui.scope_id().with("expand"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Expand sidebar"));
+        if resp.has_focus() {
+            ui.painter().rect_stroke(brand.shrink(2.0), cr(radius::R2), Stroke::new(2.0, p.accent_ring), StrokeKind::Inside);
+        }
         if resp.clicked() {
             app.settings.sidebar_collapsed = false;
             app.save_settings();
@@ -168,8 +176,12 @@ pub fn show(app: &mut App, ui: &mut Ui, collapsed: bool) {
         let row = ui.min_rect();
         let add_rect = Rect::from_center_size(pos2(row.right() - 12.0, row.bottom() - 9.0), vec2(22.0, 22.0));
         let add = ui.interact(add_rect, ui.scope_id().with("add-group"), Sense::click());
+        add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New group"));
         if add.hovered() {
             ui.painter().rect_filled(add_rect, cr(radius::R1), p.field);
+        }
+        if add.has_focus() {
+            ui.painter().rect_stroke(add_rect.expand(1.0), cr(radius::R1 + 1.0), Stroke::new(2.0, p.accent_ring), StrokeKind::Outside);
         }
         icons::paint(ui.painter(), "plus", add_rect.shrink(4.0), if add.hovered() { p.text } else { p.text3 });
         if add.clicked() {
@@ -258,6 +270,8 @@ pub fn show(app: &mut App, ui: &mut Ui, collapsed: bool) {
     if let Some((tag, url)) = app.update.clone() {
         let btn = Rect::from_min_size(pos2(x, card.bottom() - 32.0), vec2(card.width() - space::S3 * 2.0, 24.0));
         let resp = ui.interact(btn, ui.scope_id().with("update"), Sense::click());
+        let label = format!("Update to {}", tag.trim_start_matches('v'));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &label));
         ui.painter().rect_filled(btn, cr(radius::R1), if resp.hovered() { p.accent_soft } else { fade(p.accent_soft, 0.7) });
         ui.painter().text(
             btn.center(),

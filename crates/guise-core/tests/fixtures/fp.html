@@ -73,6 +73,81 @@
   await safe('iframe_hw', () => { const f = document.createElement('iframe'); document.body.appendChild(f); return f.contentWindow.navigator.hardwareConcurrency; });
   await safe('rect', () => { const s = document.createElement('span'); s.style.font = '17px Arial'; s.textContent = 'measure this text'; document.body.appendChild(s); return s.getBoundingClientRect().width; });
   await safe('measure_text', () => { const x = document.createElement('canvas').getContext('2d'); x.font = '17px Arial'; return x.measureText('measure this text').width; });
+  // Workers started by workers get the identity too.
+  await safe('nested_worker', () => new Promise((res) => {
+    const inner = 'postMessage([navigator.hardwareConcurrency, navigator.deviceMemory].join("|"))';
+    const outer = 'const w = new Worker(URL.createObjectURL(new Blob([' + JSON.stringify(inner) + '], { type: "text/javascript" }))); w.onmessage = (e) => postMessage(e.data);';
+    const w = new Worker(URL.createObjectURL(new Blob([outer], { type: 'text/javascript' }))); w.onmessage = (e) => res(e.data); setTimeout(() => res('timeout'), 4000);
+  }));
+  // Sandboxed frames (Chrome may run them in a process of their own).
+  await safe('sandbox_iframe', () => new Promise((res) => {
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-scripts');
+    f.srcdoc = '<script>parent.postMessage({ sandbox: [navigator.hardwareConcurrency, Function.prototype.toString.call(Object.getOwnPropertyDescriptor(Navigator.prototype, "hardwareConcurrency").get)].join("|") }, "*")<\/script>';
+    const on = (e) => { if (e.data && e.data.sandbox) { removeEventListener('message', on); res(e.data.sandbox); } };
+    addEventListener('message', on);
+    document.body.appendChild(f);
+    setTimeout(() => res('timeout'), 4000);
+  }));
+  // A replaced function looks native from another frame's toString too.
+  await safe('cross_frame_tostring', () => {
+    const f = document.createElement('iframe'); document.body.appendChild(f);
+    return f.contentWindow.Function.prototype.toString.call(Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get);
+  });
+  // Errors raised by page code inside a replaced function carry no trace of the script.
+  await safe('stack_clean', () => {
+    try { document.createElement('canvas').getContext('2d', { get alpha() { throw new Error('probe'); } }); return 'no error'; }
+    catch (e) { return !String(e.stack).includes('chrome-extension://') && !String(e.stack).includes('chrome-native-bindings'); }
+  });
+  // Every way of reading a canvas agrees.
+  await safe('canvas_paths', () => {
+    // Chrome's first read-back (from the GPU) rounds semi-transparent pixels differently from
+    // later ones; warm up first, as a page comparing read paths would.
+    const [c, x] = drawCanvas();
+    x.getImageData(0, 0, 1, 1);
+    const full = x.getImageData(0, 0, c.width, c.height).data;
+    const at = (d, w, px, py) => [0, 1, 2, 3].map((k) => d[(py * w + px) * 4 + k]).join(',');
+    for (let py = 0; py < c.height; py += 3) for (let px = 0; px < c.width; px += 7) {
+      if (at(x.getImageData(px, py, 1, 1).data, 1, 0, 0) !== at(full, c.width, px, py)) return 'pixel ' + px + ',' + py;
+    }
+    const part = x.getImageData(5, 3, 120, 40).data;
+    for (let py = 0; py < 40; py++) for (let px = 0; px < 120; px++) if (at(part, 120, px, py) !== at(full, c.width, px + 5, py + 3)) return 'part ' + px + ',' + py;
+    return true;
+  });
+  await safe('canvas_sizes', () => {
+    const draw = (w) => { const c = document.createElement('canvas'); c.width = w; c.height = 60; const x = c.getContext('2d'); x.font = '16px Arial'; x.fillStyle = '#069'; x.fillText('Guise size probe 12345', 2, 30); x.getImageData(0, 0, 1, 1); return x.getImageData(0, 0, w, 60).data; };
+    const a = draw(256), b = draw(257);
+    for (let y = 0; y < 60; y++) for (let x0 = 0; x0 < 254; x0++) for (let k = 0; k < 4; k++) if (a[(y * 256 + x0) * 4 + k] !== b[(y * 257 + x0) * 4 + k]) return 'differs at ' + x0 + ',' + y;
+    return true;
+  });
+  await safe('put_roundtrip', () => {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64; const x = c.getContext('2d');
+    const img = x.createImageData(64, 64);
+    for (let i = 0; i < img.data.length; i += 4) { img.data[i] = (i * 7) & 255; img.data[i + 1] = (i * 13) & 255; img.data[i + 2] = (i >> 3) & 255; img.data[i + 3] = 255; }
+    x.putImageData(img, 0, 0);
+    const back = x.getImageData(0, 0, 64, 64).data;
+    return back.every((v, i) => v === img.data[i]);
+  });
+  await safe('redraw_roundtrip', () => new Promise((res) => {
+    const [c, x] = drawCanvas();
+    const first = x.getImageData(0, 0, c.width, c.height).data;
+    const im = new Image();
+    im.onload = () => {
+      const d = document.createElement('canvas'); d.width = c.width; d.height = c.height; const dx = d.getContext('2d'); dx.drawImage(im, 0, 0);
+      const again = dx.getImageData(0, 0, d.width, d.height).data;
+      let diff = 0; for (let i = 0; i < first.length; i += 4) if (first[i + 3] === 255 && (first[i] !== again[i] || first[i + 1] !== again[i + 1] || first[i + 2] !== again[i + 2])) diff++;
+      res(diff === 0 ? true : diff + ' opaque pixels differ');
+    };
+    im.onerror = () => res('image error');
+    im.src = c.toDataURL();
+  }));
+  await safe('audio_roundtrip', () => {
+    const b = new AudioBuffer({ length: 2000, sampleRate: 44100 });
+    const data = new Float32Array(2000); for (let i = 0; i < 2000; i++) data[i] = Math.sin(i / 3) * 0.5;
+    b.copyToChannel(data, 0);
+    const back = b.getChannelData(0);
+    return back.every((v, i) => v === data[i]);
+  });
   document.getElementById('status').textContent = 'done';
   await fetch('/report?p=' + encodeURIComponent(tag), { method: 'POST', body: JSON.stringify(r) });
 })();

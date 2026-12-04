@@ -49,9 +49,11 @@ again tomorrow: the tabs, logins and extensions are all still there, like a norm
   densities, interface scale from 80 % to 160 %, reduced motion, choice of columns, table or cards,
   defaults for new profiles, per-profile browser, window size and command-line switches.
 - **Scriptable.** Everything the window does, the `guise` command does too.
-- **Safe with your data.** Every profile lives in its own folder and every write is atomic; a
-  damaged profile file is restored from its automatic backup. Deleting asks first, and profiles
-  that are running can't be deleted or cleared.
+- **Safe with your data.** Every profile lives in its own folder and every write is atomic; every
+  data file keeps a backup from its first save, and a damaged one is restored from it (you're told
+  when that happens). Deleting asks first, and profiles that are running can't be deleted or
+  cleared. Crashes are reported as crashes, and a proxy that doesn't work stops the launch with a
+  clear message instead of a window full of error pages.
 
 | | |
 | --- | --- |
@@ -92,7 +94,7 @@ right-click for more, and press `⌘K` / `Ctrl+K` to do anything from the keyboa
 
 ```text
 guise list [--json]                  list profiles
-guise create <name> [--proxy <url>] [--os windows|mac|linux] [--url <url>] [--group <name>]
+guise create <name> [--proxy <url>|-] [--os windows|mac|linux] [--url <url>] [--group <name>]
 guise launch <name|id> [--url <url>]  start a profile, or open a page in it
 guise stop <name|id> | --all          stop profiles
 guise status [<name|id>]              show what is running
@@ -103,6 +105,7 @@ guise demo --data-dir /tmp/demo       sample data to look around
 ```
 
 Every command accepts `--data-dir <path>` (or the `GUISE_DATA_DIR` environment variable).
+`--proxy -` reads the proxy from standard input, which keeps a password out of the process list.
 
 ## What sites can and can't see
 
@@ -110,13 +113,17 @@ Guise changes what a site can measure so that two profiles look like two differe
 different devices. In plain terms:
 
 - **Separate:** cookies, local storage, IndexedDB, cache, service workers, HSTS, logins, extensions,
-  media device IDs, canvas, WebGL and audio output, element and text measurements, CPU core count,
-  memory, graphics card name, and (with proxies) IP address, time zone, language and location.
-- **Shared with this computer** (as for any normal browser): installed fonts, the real screen size
-  unless you choose a custom one, the GPU's capabilities, and the browser's version. These are
-  common to millions of people with the same machine, so they don't single you out, but a site that
-  sees two profiles **from the same IP address** has more to go on. Use a proxy per profile for
-  accounts that must never be linked.
+  media device IDs, canvas, WebGL and audio output, CPU core count, graphics card name, window size,
+  and (with proxies) IP address, time zone, language and location. The hardware a profile presents
+  is a real machine: its core count is one its graphics model ships with.
+- **Shared with this computer** (as for any normal browser): installed fonts, the memory size, the
+  real screen size unless you choose a custom one, the GPU's capabilities, and the browser's
+  version. These are common to millions of people with the same machine, so they don't single you
+  out, but a site that sees two profiles **from the same IP address** has more to go on. Use a proxy
+  per profile for accounts that must never be linked.
+- **Detectable, not readable:** Guise works inside a standard Chrome, so a site that specifically
+  looks for script-level changes can tell that something changed these values (as with privacy
+  extensions). It still sees a different device per profile, not the real values.
 - **Claiming another operating system** is possible but imperfect in any standard browser (fonts and
   the very first request of some new tabs still come from the real system). The default, "This
   computer", is the strongest disguise.
@@ -143,7 +150,9 @@ GUISE_E2E=1 cargo test -p guise-core --test e2e -- --nocapture   # drives a real
 ```
 
 The UI tests (`crates/guise/src/ui_tests.rs`) use egui's test harness to press buttons and fill
-fields by their accessible names, and fail if any control is missing one.
+fields by their accessible names. They also walk every screen, editor tab and dialog and fail if any
+control a keyboard can reach lacks a role or a name, check that Tab and Escape stay inside open
+dialogs, and that dialogs and menus fit the smallest window.
 
 On Linux install the windowing libraries first:
 `sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev`.

@@ -29,13 +29,15 @@ pub fn is_valid_id(id: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct Store {
     pub dir: DataDir,
+    /// Damaged files found while loading, in words for the user. See [`Store::take_problems`].
+    problems: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Store {
     pub fn open(dir: DataDir) -> io::Result<Self> {
         fs::create_dir_all(dir.profiles_dir())?;
         fs::create_dir_all(dir.logs_dir())?;
-        Ok(Self { dir })
+        Ok(Self { dir, problems: Default::default() })
     }
 
     // -- profiles ------------------------------------------------------------------------------
@@ -106,12 +108,7 @@ impl Store {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile id"));
         }
         fs::create_dir_all(self.dir.browser_dir(&p.id))?;
-        let file = self.dir.profile_file(&p.id);
-        // Keep the previous good version: a damaged file can then be recovered.
-        if read_json::<Profile>(&file).is_ok() {
-            let _ = fs::copy(&file, file.with_extension("json.bak"));
-        }
-        write_json(&file, p)
+        write_with_backup(&self.dir.profile_file(&p.id), p)
     }
 
     /// Delete a profile and all of its browser data. Refuses while it is running.
@@ -233,22 +230,68 @@ impl Store {
     // -- the small files -------------------------------------------------------------------------
 
     pub fn load_settings(&self) -> Settings {
-        read_json_or_default(&self.dir.settings_file())
+        self.read_small(&self.dir.settings_file(), "Settings")
     }
     pub fn save_settings(&self, s: &Settings) -> io::Result<()> {
-        write_json(&self.dir.settings_file(), s)
+        write_with_backup(&self.dir.settings_file(), s)
     }
     pub fn load_proxies(&self) -> Vec<SavedProxy> {
-        read_json_or_default(&self.dir.proxies_file())
+        self.read_small(&self.dir.proxies_file(), "The saved proxies")
     }
     pub fn save_proxies(&self, p: &[SavedProxy]) -> io::Result<()> {
-        write_json(&self.dir.proxies_file(), &p)
+        write_with_backup(&self.dir.proxies_file(), &p)
     }
     pub fn load_groups(&self) -> Vec<Group> {
-        read_json_or_default(&self.dir.groups_file())
+        self.read_small(&self.dir.groups_file(), "The groups")
     }
     pub fn save_groups(&self, g: &[Group]) -> io::Result<()> {
-        write_json(&self.dir.groups_file(), &g)
+        write_with_backup(&self.dir.groups_file(), &g)
+    }
+
+    /// Damaged files found so far, described for the user; each is reported once.
+    pub fn take_problems(&self) -> Vec<String> {
+        self.problems.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
+    }
+
+    /// Read one of the small shared files. A damaged file is restored from its backup when there
+    /// is one; otherwise a copy is kept and the defaults are used. Either way the user is told.
+    fn read_small<T: DeserializeOwned + Default + Serialize>(&self, path: &Path, what: &str) -> T {
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(_) => return T::default(),
+        };
+        let e = match serde_json::from_slice::<T>(&bytes) {
+            Ok(v) => return v,
+            Err(e) => e,
+        };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let damaged = path.with_extension("damaged.json");
+        let _ = fs::copy(path, &damaged);
+        let message = match read_json::<T>(&backup_path(path)) {
+            Ok(v) => {
+                log_warn!("{} was damaged ({e}); restored it from the backup", path.display());
+                let _ = write_json(path, &v);
+                self.note(format!("{what} file ({name}) was damaged and has been restored from its backup."));
+                return v;
+            }
+            Err(_) => {
+                log_warn!("{} is damaged ({e}); kept a copy and started fresh", path.display());
+                format!(
+                    "{what} file ({name}) was damaged and could not be restored, so it starts empty. A copy was kept as {}.",
+                    damaged.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                )
+            }
+        };
+        self.note(message);
+        T::default()
+    }
+
+    fn note(&self, message: String) {
+        if let Ok(mut p) = self.problems.lock()
+            && !p.contains(&message)
+        {
+            p.push(message);
+        }
     }
     pub fn load_host(&self) -> Option<HostInfo> {
         read_json(&self.dir.host_file()).ok()
@@ -404,12 +447,33 @@ pub fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+fn backup_path(file: &Path) -> PathBuf {
+    let mut name = file.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".bak");
+    file.with_file_name(name)
+}
+
+/// Write `value` atomically, then the same bytes to `<file>.bak`. The backup always holds the
+/// latest good version, from the very first save on.
+fn write_with_backup<T: Serialize + ?Sized>(file: &Path, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    write_atomic(file, &bytes)?;
+    let _ = write_atomic(&backup_path(file), &bytes);
+    Ok(())
+}
+
 /// Read a `profile.json`, falling back to its backup (and restoring it) if it is damaged.
 fn read_profile_file(file: &Path) -> io::Result<Profile> {
+    let mut p = read_profile_raw(file)?;
+    migrate(&mut p);
+    Ok(p)
+}
+
+fn read_profile_raw(file: &Path) -> io::Result<Profile> {
     match read_json::<Profile>(file) {
         Ok(p) => Ok(p),
         Err(e) => {
-            let backup = file.with_extension("json.bak");
+            let backup = backup_path(file);
             match read_json::<Profile>(&backup) {
                 Ok(p) => {
                     log_warn!("{} was damaged ({e}); restored the previous version", file.display());
@@ -429,20 +493,6 @@ fn read_profile_file(file: &Path) -> io::Result<Profile> {
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     let bytes = fs::read(path)?;
     serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
-    match fs::read(path) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
-            Err(e) => {
-                log_warn!("{} is damaged ({e}); keeping a copy and starting fresh", path.display());
-                let _ = fs::copy(path, path.with_extension("damaged.json"));
-                T::default()
-            }
-        },
-        Err(_) => T::default(),
-    }
 }
 
 pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
@@ -500,8 +550,49 @@ mod tests {
         let (all, damaged) = store.load_profiles_report();
         assert!(damaged.is_empty());
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].name, "First", "the last good version comes back");
+        assert_eq!(all[0].name, "Second", "the last good version comes back");
         assert!(store.load_profile(&p.id).is_ok(), "and the file itself is repaired");
+        // A profile saved only once (never edited) can be recovered too.
+        let q = Profile { id: new_id(), name: "Once".into(), ..Default::default() };
+        store.save_profile(&q).unwrap();
+        fs::write(store.dir.profile_file(&q.id), b"").unwrap();
+        assert_eq!(store.load_profile(&q.id).unwrap().name, "Once");
+        util::remove_dir_all_retry(&root).unwrap();
+    }
+
+    #[test]
+    fn damaged_shared_files_are_restored_and_reported() {
+        let (store, root) = temp_store();
+        let s = Settings { bulk_concurrency: 7, ..Default::default() };
+        store.save_settings(&s).unwrap();
+        fs::write(store.dir.settings_file(), b"{ nope").unwrap();
+        assert_eq!(store.load_settings().bulk_concurrency, 7);
+        let problems = store.take_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("restored"), "{problems:?}");
+        assert!(store.take_problems().is_empty(), "reported once");
+        // Without a backup the defaults are used, and the user is told where the copy went.
+        fs::write(store.dir.groups_file(), b"[{").unwrap();
+        assert!(store.load_groups().is_empty());
+        assert!(store.take_problems()[0].contains("damaged.json"));
+        util::remove_dir_all_retry(&root).unwrap();
+    }
+
+    #[test]
+    fn old_profiles_are_migrated() {
+        let (store, root) = temp_store();
+        let id = new_id();
+        fs::create_dir_all(store.dir.profile_dir(&id)).unwrap();
+        let mut p = Profile { id: id.clone(), name: "Old".into(), schema: 1, ..Default::default() };
+        p.fingerprint.hardware_concurrency = 16;
+        p.fingerprint.device_memory = 4;
+        p.fingerprint.rects_noise = true;
+        write_json(&store.dir.profile_file(&id), &p).unwrap();
+        let got = store.load_profile(&id).unwrap();
+        assert_eq!(
+            (got.schema, got.fingerprint.hardware_concurrency, got.fingerprint.device_memory, got.fingerprint.rects_noise),
+            (PROFILE_SCHEMA, 0, 0, false)
+        );
         util::remove_dir_all_retry(&root).unwrap();
     }
 

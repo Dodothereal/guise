@@ -152,6 +152,8 @@ pub fn show(app: &mut App, ctx: &Context) {
     let id = Id::unique("palette");
     let open = app.palette.open;
     let t = eased(ctx, id.with("t"), open, ease::ENTER, duration::D3);
+    // Keyboard and clicks stay inside while it is open; focus goes back afterwards.
+    crate::ui::overlay::manage_focus(ctx, id, open, egui::LayerId::new(Order::Foreground, id.with("panel")));
     if !open && t <= 0.001 {
         return;
     }
@@ -163,7 +165,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     let scrim = egui::Area::new(id.with("scrim-area"))
         .order(Order::Middle)
         .fixed_pos(screen.min)
-        .show(ctx, |ui| ui.allocate_response(screen.size(), Sense::click()));
+        .show(ctx, |ui| ui.allocate_response(screen.size(), Sense::CLICK));
     if scrim.inner.clicked() && open {
         app.palette.open = false;
     }
@@ -220,6 +222,7 @@ pub fn show(app: &mut App, ctx: &Context) {
                 .min_size(edit_rect.size())
                 .desired_width(edit_rect.width())
                 .show(&mut child);
+            te.response.response.clone().accessible_name("Search profiles and commands");
             if app.palette.just_opened {
                 te.response.response.request_focus();
                 app.palette.just_opened = false;
@@ -227,7 +230,7 @@ pub fn show(app: &mut App, ctx: &Context) {
             if app.palette.query != before {
                 app.palette.highlight = 0;
             }
-            ui.painter().text(pos2(r.right() - space::S5, r.center().y), Align2::RIGHT_CENTER, "esc", theme::mono(font_size::XS), p.text3);
+            ui.painter().text(pos2(r.right() - space::S5, r.center().y), Align2::RIGHT_CENTER, "Esc", theme::mono(font_size::XS), p.text3);
             ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, p.line));
             // Results.
             if list.is_empty() {
@@ -242,6 +245,11 @@ pub fn show(app: &mut App, ctx: &Context) {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
                     let row = r.shrink2(vec2(space::S2, 2.0));
                     let hl = i == app.palette.highlight;
+                    resp.widget_info(|| {
+                        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, &e.title);
+                        info.selected = Some(hl);
+                        info
+                    });
                     if hl || resp.hovered() {
                         ui.painter().rect_filled(row, cr(radius::R2), if hl { p.accent_soft } else { p.field });
                     }

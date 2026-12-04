@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 use egui::{Context, Key, KeyboardShortcut, Modifiers, Rect};
 use fluid::Theme;
 use guise_core::engine::Engine;
+use guise_core::fingerprint::HostFacts;
 use guise_core::ipc::{ManagerCommand, RunState, SupEvent};
 use guise_core::model::*;
 use guise_core::supervisor::{self, RunStats};
@@ -39,6 +40,8 @@ pub struct Run {
     pub version: Option<String>,
     pub started_at: i64,
     pub error: Option<String>,
+    /// A problem that lasts while it runs, like a proxy that stopped working.
+    pub warning: Option<String>,
     pub geo: Option<GeoInfo>,
     pub pages: u32,
 }
@@ -46,7 +49,7 @@ pub struct Run {
 impl Run {
     pub fn starting(now: f64) -> Self {
         let _ = now;
-        Run { state: RunState::Starting, browser_pid: None, version: None, started_at: 0, error: None, geo: None, pages: 0 }
+        Run { state: RunState::Starting, browser_pid: None, version: None, started_at: 0, error: None, warning: None, geo: None, pages: 0 }
     }
     pub fn is_live(&self) -> bool {
         matches!(self.state, RunState::Starting | RunState::Running | RunState::Stopping)
@@ -68,6 +71,8 @@ pub struct App {
     pub groups: Vec<Group>,
     pub proxies: Vec<SavedProxy>,
     pub host: Option<HostInfo>,
+    /// What automatic hardware choices depend on (see `fingerprint::resolve_hardware`).
+    pub facts: HostFacts,
     pub engines: Vec<Engine>,
     pub engines_loaded: bool,
     pub runs: HashMap<String, Run>,
@@ -150,6 +155,7 @@ impl App {
             stats,
             groups,
             proxies,
+            facts: HostFacts::new(host.as_ref().map(|h| h.gpu_renderer.as_str()), host.as_ref().map(|h| h.engine_version.as_str())),
             host,
             engines: Vec::new(),
             engines_loaded: false,
@@ -225,8 +231,19 @@ impl App {
         guise_core::engine::choose(self.settings.default_engine.as_deref(), &self.engines)
     }
 
-    pub fn host_renderer(&self) -> Option<&str> {
-        self.host.as_ref().map(|h| h.gpu_renderer.as_str()).filter(|s| !s.is_empty())
+    /// Re-read what this computer's graphics and browser are, after a profile has run or the
+    /// browsers were looked for again.
+    pub fn refresh_facts(&mut self) {
+        if let Some(h) = self.store.load_host() {
+            self.host = Some(h);
+        }
+        let renderer = self.host.as_ref().map(|h| h.gpu_renderer.clone()).filter(|r| !r.is_empty());
+        let version = self.default_engine().and_then(|e| e.version).or_else(|| self.host.as_ref().map(|h| h.engine_version.clone()));
+        if let Some(v) = &version {
+            guise_core::net::set_browser_version(v);
+        }
+        self.facts = HostFacts::new(renderer.as_deref(), version.as_deref());
+        self.touch();
     }
 
     /// Location of a profile's proxy: live, then saved check, then last known.
@@ -465,9 +482,19 @@ impl App {
                     self.checks.insert(key, Check::Done(result));
                     self.touch();
                 }
+                bg::Event::Duplicated { copy, result } => match result {
+                    Ok(()) => {
+                        let name = copy.name.clone();
+                        self.profiles.push(*copy);
+                        self.touch();
+                        self.toast(ctx, Tone::Ok, "Profile duplicated", name);
+                    }
+                    Err(e) => self.toast(ctx, Tone::Danger, format!("Couldn't duplicate {}", copy.name), e),
+                },
                 bg::Event::Engines(list) => {
                     self.engines = list;
                     self.engines_loaded = true;
+                    self.refresh_facts();
                 }
                 bg::Event::Update(r) => {
                     self.settings.last_update_check = guise_core::util::now();
@@ -527,6 +554,7 @@ impl App {
                     run.error = Some(e.clone());
                 }
                 if state == RunState::Exited {
+                    run.warning = None;
                     if let Some(e) = error {
                         self.toast(ctx, Tone::Danger, format!("{name} stopped"), e);
                     }
@@ -542,6 +570,10 @@ impl App {
                 if state == RunState::Exited {
                     self.pending_urls.remove(&id);
                 }
+                if state == RunState::Running && self.facts.renderer.is_none() {
+                    // The first profile to run on this computer has just learned its graphics.
+                    self.refresh_facts();
+                }
                 if state == RunState::Running && was == RunState::Starting && self.settings.minimize_on_launch {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
@@ -556,6 +588,15 @@ impl App {
             }
             SupEvent::Notice { warning, message } => {
                 self.toast(ctx, if warning { Tone::Warn } else { Tone::Info }, name, message);
+            }
+            SupEvent::Warning { message } => {
+                if let Some(m) = &message {
+                    self.toast(ctx, Tone::Warn, name, m.clone());
+                }
+                if let Some(r) = self.runs.get_mut(&id) {
+                    r.warning = message;
+                }
+                self.touch();
             }
             SupEvent::Tabs { .. } => {}
             SupEvent::Stats { pages, .. } => {
@@ -606,7 +647,9 @@ impl App {
         let cmd = |key: Key| KeyboardShortcut::new(Modifiers::COMMAND, key);
         let cmd_shift = |key: Key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
         let overlay = self.editor.is_some() || self.dialog.is_some() || self.palette.open;
-        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::K))) {
+        // The palette opens over the page only: over the editor or a dialog it would replace
+        // them and lose what was typed there.
+        if (self.palette.open || (self.editor.is_none() && self.dialog.is_none())) && ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::K))) {
             self.palette.toggle();
         }
         if overlay {
@@ -640,7 +683,7 @@ impl App {
                 let ids: Vec<String> = self.visible_ids();
                 self.selection = ids.into_iter().collect();
             }
-            if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.selection.is_empty() {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.selection.is_empty() && !widgets::any_popup_open(ctx) {
                 self.selection.clear();
             }
             if ctx.input(|i| i.key_pressed(Key::Enter)) && !self.selection.is_empty() {
@@ -754,7 +797,8 @@ impl eframe::App for App {
         if cfg!(target_os = "macos") {
             // The title bar is transparent and the content runs under it: keep it draggable.
             let strip = egui::Rect::from_min_size(ctx.content_rect().min, egui::vec2(ctx.content_rect().width(), 30.0));
-            let drag = ui.interact(strip, egui::Id::unique("titlebar-drag"), egui::Sense::click_and_drag());
+            // Not focusable: it is not a control, and Tab should never land on it.
+            let drag = ui.interact(strip, egui::Id::unique("titlebar-drag"), egui::Sense::CLICK | egui::Sense::DRAG);
             if drag.drag_started() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
@@ -800,6 +844,9 @@ impl eframe::App for App {
                     if n == 1 { "A profile couldn't be read".to_string() } else { format!("{n} profiles couldn't be read") },
                     format!("Damaged profile.json in {ids}. Browser data is untouched."),
                 );
+            }
+            for problem in self.store.take_problems() {
+                self.toast(&ctx, Tone::Warn, "A data file was damaged", problem);
             }
             if self.settings.show_onboarding && self.profiles.is_empty() {
                 self.dialog = Some(views::dialogs::Dialog::Welcome);
