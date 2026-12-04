@@ -16,3 +16,5 @@ First release.
   move and proxy assignment, duplicate (extensions only or exact), clear data, command palette,
   keyboard shortcuts, dark and light themes, accents, density, interface scale, reduced motion.
 - Command line for everything, plus `guise demo` and a screenshot mode for reviews.
+- Responsive layout down to 720 × 520; accessible names on every control (checked by UI tests);
+  automatic backup and recovery of profile files.

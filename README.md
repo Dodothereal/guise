@@ -49,6 +49,9 @@ again tomorrow: the tabs, logins and extensions are all still there, like a norm
   densities, interface scale from 80 % to 160 %, reduced motion, choice of columns, table or cards,
   defaults for new profiles, per-profile browser, window size and command-line switches.
 - **Scriptable.** Everything the window does, the `guise` command does too.
+- **Safe with your data.** Every profile lives in its own folder and every write is atomic; a
+  damaged profile file is restored from its automatic backup. Deleting asks first, and profiles
+  that are running can't be deleted or cleared.
 
 | | |
 | --- | --- |
@@ -135,9 +138,12 @@ Requires Rust 1.89 or newer.
 ```bash
 git clone https://github.com/Dodothereal/guise && cd guise
 cargo run --release            # the manager
-cargo test --workspace         # unit and integration tests
+cargo test --workspace         # unit tests, plus UI tests that click through the real manager
 GUISE_E2E=1 cargo test -p guise-core --test e2e -- --nocapture   # drives a real Chrome
 ```
+
+The UI tests (`crates/guise/src/ui_tests.rs`) use egui's test harness to press buttons and fill
+fields by their accessible names, and fail if any control is missing one.
 
 On Linux install the windowing libraries first:
 `sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev`.
