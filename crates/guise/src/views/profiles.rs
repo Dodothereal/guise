@@ -101,18 +101,59 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let total_in_scope = app.profiles.iter().filter(|x| app.group_filter.is_none() || x.group == app.group_filter).count();
     let running_in_scope = app.profiles.iter().filter(|x| (app.group_filter.is_none() || x.group == app.group_filter) && app.is_live(&x.id)).count();
 
-    // Header: title and the page's one primary action.
-    ui.horizontal(|ui| {
-        ui.set_height(40.0);
-        if let Some(gid) = app.group_filter.clone()
-            && let Some(g) = app.groups.iter().find(|g| g.id == gid)
-        {
-            let (r, _) = ui.allocate_exact_size(vec2(14.0, 40.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 6.0, p.tag(g.color));
+    // Header: title and the page's one primary action. The actions keep their place; the title
+    // takes the room that is left and is cut short if it has to be.
+    let row = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover()).0;
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
+    {
+        let ui = &mut right;
+        // With no profiles yet the welcome card below has the one primary button.
+        if !app.profiles.is_empty() {
+            let new = ui.add(Button::primary("New profile").icon("plus"));
+            if new.clicked() {
+                app.open_new_profile(Some(new.rect));
+            }
+            new.on_hover_text(format!("{}N", crate::platform::cmd_key()));
             ui.add_space(space::S2);
         }
-        w::label(ui, &title, theme::display(font_size::X2XL), p.text);
-        if let Some(gid) = app.group_filter.clone() {
+        let more = w::icon_button_sized(ui, "chevron-down", "More ways to create", height::MD, false);
+        let menu_id = Id::unique("create-menu");
+        w::menu(ui, menu_id, &more, 240.0, |ui| {
+            if menu_row(ui, Some("layers"), "Create several…", Some(&format!("{}⇧N", crate::platform::cmd_key())), None, false, Tone::Neutral)
+                .clicked()
+            {
+                app.dialog = Some(Dialog::bulk(app, Some(more.rect)));
+            }
+            if menu_row(ui, Some("download"), "Import proxies…", None, None, false, Tone::Neutral).clicked() {
+                app.dialog = Some(Dialog::import_proxies(Some(more.rect)));
+            }
+        });
+        ui.add_space(space::S2);
+        let palette = ui.add(Button::ghost("").name("Find anything").icon("search"));
+        if palette.clicked() {
+            app.palette.toggle();
+        }
+        palette.on_hover_text(format!("Find anything  {}K", crate::platform::cmd_key()));
+    }
+    let actions_left = right.min_rect().left();
+    let title_area = Rect::from_min_max(row.min, pos2((actions_left - space::S4).max(row.left()), row.max.y));
+    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(title_area).layout(Layout::left_to_right(Align::Center)));
+    {
+        let ui = &mut left;
+        let group = app.group_filter.clone().and_then(|gid| app.groups.iter().find(|g| g.id == gid).map(|g| (gid, g.color)));
+        if let Some((_, color)) = &group {
+            let (r, _) = ui.allocate_exact_size(vec2(14.0, 40.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 6.0, p.tag(*color));
+            ui.add_space(space::S2);
+        }
+        let font = theme::display(font_size::X2XL);
+        let edit_w = if group.is_some() { 28.0 + space::S1 } else { 0.0 };
+        let room = (ui.available_width() - edit_w).max(24.0);
+        let width = w::text_width(ui, &title, &font).min(room);
+        let (r, heading) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        heading.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, &title));
+        w::paint_text_clipped(ui, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &title, font, p.text, room);
+        if let Some((gid, _)) = group {
             // A group's own settings sit next to its name.
             ui.add_space(space::S1);
             let edit = w::icon_button(ui, "edit", "Edit group");
@@ -120,43 +161,34 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 app.dialog = Some(Dialog::edit_group(app, &gid, Some(edit.rect)));
             }
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let new = ui.add(Button::primary("New profile").icon("plus"));
-            if new.clicked() {
-                app.open_new_profile(Some(new.rect));
-            }
-            new.on_hover_text(format!("{}N", crate::platform::cmd_key()));
-            ui.add_space(space::S2);
-            let more = w::icon_button_sized(ui, "chevron-down", "More ways to create", height::MD, false);
-            let menu_id = Id::unique("create-menu");
-            w::menu(ui, menu_id, &more, 240.0, |ui| {
-                if menu_row(ui, Some("layers"), "Create several…", Some(&format!("{}⇧N", crate::platform::cmd_key())), None, false, Tone::Neutral)
-                    .clicked()
-                {
-                    app.dialog = Some(Dialog::bulk(app, Some(more.rect)));
-                }
-                if menu_row(ui, Some("download"), "Import proxies…", None, None, false, Tone::Neutral).clicked() {
-                    app.dialog = Some(Dialog::import_proxies(Some(more.rect)));
-                }
-            });
-            ui.add_space(space::S2);
-            let palette = ui.add(Button::ghost("").name("Find anything").icon("search"));
-            if palette.clicked() {
-                app.palette.toggle();
-            }
-            palette.on_hover_text(format!("Find anything  {}K", crate::platform::cmd_key()));
-        });
-    });
+    }
     let sub = if total_in_scope == 0 {
         "No profiles yet".to_string()
     } else {
-        format!("{} profile{} · {} running", total_in_scope, if total_in_scope == 1 { "" } else { "s" }, running_in_scope)
+        format!("{} profile{}  \u{b7}  {} running", total_in_scope, if total_in_scope == 1 { "" } else { "s" }, running_in_scope)
     };
     w::label(ui, sub, theme::sans(font_size::MD), p.text2);
     ui.add_space(space::S5);
 
+    // Problems with the data stay here until dismissed.
+    let mut dismissed = None;
+    for (i, (title, body)) in app.notices.iter().enumerate() {
+        ui.horizontal_top(|ui| {
+            let close_w = 28.0 + space::S2;
+            ui.allocate_ui(vec2(ui.available_width() - close_w, 0.0), |ui| w::callout(ui, Tone::Warn, "alert", title, body));
+            if w::icon_button(ui, "x", "Dismiss").clicked() {
+                dismissed = Some(i);
+            }
+        });
+        ui.add_space(space::S2);
+    }
+    if let Some(i) = dismissed {
+        app.notices.remove(i);
+    }
+
     if app.profiles.is_empty() {
-        welcome(app, ui);
+        // It scrolls when the window is too short for all of it.
+        egui::ScrollArea::vertical().id_salt("welcome").auto_shrink([false, false]).show(ui, |ui| welcome(app, ui));
         return;
     }
 
@@ -175,7 +207,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             } else {
                 ("No profiles here".to_string(), "Change the filter to see your other profiles.".to_string(), "Show all")
             };
-            if w::empty_state(ui, "search", &title, &body, Some(action), group_name.is_some() && q.is_empty()) {
+            let icon = if group_name.is_some() && q.is_empty() { Some("plus") } else { None };
+            if w::empty_state(ui, "search", &title, &body, Some(action), icon) {
                 if !q.is_empty() {
                     app.search.clear();
                 } else if group_name.is_some() {
@@ -256,10 +289,6 @@ fn welcome(app: &mut App, ui: &mut Ui) {
 }
 
 fn toolbar(app: &mut App, ui: &mut Ui) {
-    if !app.selection.is_empty() {
-        bulk_bar(app, ui);
-        return;
-    }
     let running = app.profiles.iter().filter(|x| (app.group_filter.is_none() || x.group == app.group_filter) && app.is_live(&x.id)).count();
     let total = app.profiles.iter().filter(|x| app.group_filter.is_none() || x.group == app.group_filter).count();
     let chips = [(StatusFilter::All, "All", total), (StatusFilter::Running, "Running", running), (StatusFilter::Stopped, "Stopped", total - running)];
@@ -270,6 +299,14 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
     // One row when everything fits; otherwise the filter chips move to a second row.
     let one_row = avail >= 240.0 + space::S3 + chips_w + space::S4 + controls_w;
     let search_w = if one_row { (avail * 0.3).clamp(240.0, 320.0) } else { (avail - controls_w - space::S4).max(160.0) };
+    if !app.selection.is_empty() {
+        bulk_bar(app, ui);
+        // The bar is one row; keep the table where the two-row toolbar left it.
+        if !one_row {
+            ui.add_space(space::S2 + height::SM);
+        }
+        return;
+    }
     ui.horizontal(|ui| {
         ui.set_height(height::MD);
         search_field(app, ui, search_w);
@@ -699,19 +736,22 @@ fn row(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, cols: &[(Col, 
                 let max = cell.right() - tx - space::S2;
                 let name_font = theme::medium(font_size::MD);
                 let mut secondary = Vec::new();
-                if profile.pinned {
-                    secondary.push("Pinned".to_string());
-                }
                 if !profile.tags.is_empty() && !app.settings.columns.tags {
                     secondary.push(profile.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "));
                 }
                 if !profile.notes.trim().is_empty() {
                     secondary.push(profile.notes.lines().next().unwrap_or("").to_string());
                 }
-                if compact || secondary.is_empty() {
-                    paint_text_clipped(ui, pos2(tx, cy), Align2::LEFT_CENTER, &profile.name, name_font, p.text, max);
-                } else {
-                    paint_text_clipped(ui, pos2(tx, cy - 9.0), Align2::LEFT_CENTER, &profile.name, name_font, p.text, max);
+                // Pinned profiles carry a pin after the name, as on the cards.
+                let pin_w = if profile.pinned { 18.0 } else { 0.0 };
+                let name_y = if compact || secondary.is_empty() { cy } else { cy - 9.0 };
+                let name_w = paint_text_clipped(ui, pos2(tx, name_y), Align2::LEFT_CENTER, &profile.name, name_font, p.text, max - pin_w);
+                if profile.pinned {
+                    let pin = Rect::from_center_size(pos2(tx + name_w + 11.0, name_y), vec2(13.0, 13.0));
+                    icons::paint(&painter, "pin", pin, p.text3);
+                    ui.interact(pin.expand(2.0), ui.scope_id().with("pinned"), Sense::hover()).on_hover_text("Pinned");
+                }
+                if !(compact || secondary.is_empty()) {
                     paint_text_clipped(
                         ui,
                         pos2(tx, cy + 10.0),
@@ -1120,6 +1160,10 @@ fn grid_card(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, actions:
         painter.text(pos2(br.right(), br.center().y), Align2::RIGHT_CENTER, &label, theme::sans(font_size::SM), p.text3);
     } else {
         paint_badge(ui, br, &label, tone, dot && !st.busy);
+        if st.busy {
+            // Starting or stopping: the same spinner as in the table.
+            w::spinner_at(ui, pos2(br.left() - 12.0, br.center().y), 5.0, p.tone(tone).0);
+        }
         if let Some(d) = st.detail.clone() {
             ui.interact(br, ui.scope_id().with("status"), Sense::hover()).on_hover_text(d);
         }
@@ -1133,8 +1177,16 @@ fn grid_card(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, actions:
         icons::paint(&painter, "pin", pin, p.text3);
         ui.interact(pin.expand(2.0), ui.scope_id().with("pinned"), Sense::hover()).on_hover_text("Pinned");
     }
-    let group = app.group_name(&profile.group).unwrap_or("No group").to_string();
-    paint_text_clipped(ui, pos2(tx, a.top() + 30.0), Align2::LEFT_CENTER, &group, theme::sans(font_size::SM), p.text3, max);
+    // The group as in the table: a coloured dot and its name.
+    match profile.group.as_ref().and_then(|g| app.groups.iter().find(|x| &x.id == g)) {
+        Some(g) => {
+            painter.circle_filled(pos2(tx + 4.0, a.top() + 30.0), 4.0, p.tag(g.color));
+            paint_text_clipped(ui, pos2(tx + 14.0, a.top() + 30.0), Align2::LEFT_CENTER, &g.name, theme::sans(font_size::SM), p.text2, max - 14.0);
+        }
+        None => {
+            paint_text_clipped(ui, pos2(tx, a.top() + 30.0), Align2::LEFT_CENTER, "No group", theme::sans(font_size::SM), p.text3, max);
+        }
+    }
     let proxy = match &profile.proxy {
         ProxySetting::Direct => "No proxy".to_string(),
         ProxySetting::Saved { id: pid } => app
@@ -1146,21 +1198,18 @@ fn grid_card(app: &mut App, ui: &mut Ui, profile: &Profile, rect: Rect, actions:
         ProxySetting::Custom(c) => format!("{}:{}", c.host, c.port),
     };
     let geo = app.profile_geo(profile).map(|g| g.country_code.to_uppercase()).filter(|c| !c.is_empty());
-    let line1 = match geo {
-        Some(cc) => format!("{cc} · {proxy}"),
-        None => proxy,
-    };
     let y = a.bottom() + space::S4;
     icons::paint(&painter, "globe", Rect::from_min_size(pos2(rect.left() + pad, y), vec2(14.0, 14.0)), p.text3);
-    paint_text_clipped(
-        ui,
-        pos2(rect.left() + pad + 20.0, y + 7.0),
-        Align2::LEFT_CENTER,
-        &line1,
-        theme::sans(font_size::SM),
-        p.text2,
-        rect.width() - pad * 2.0 - 20.0,
-    );
+    // The proxy as in the table: the exit country as a small chip, then the proxy's name.
+    let mut px = rect.left() + pad + 20.0;
+    if let Some(cc) = geo {
+        let cw = w::text_width(ui, &cc, &theme::mono(font_size::XS)) + 10.0;
+        let chip = Rect::from_min_size(pos2(px, y + 7.0 - 10.0), vec2(cw, 20.0));
+        painter.rect_filled(chip, cr(radius::R1 - 1.0), p.field_hi);
+        painter.text(chip.center(), Align2::CENTER_CENTER, cc, theme::mono(font_size::XS), p.text2);
+        px += cw + space::S2;
+    }
+    paint_text_clipped(ui, pos2(px, y + 7.0), Align2::LEFT_CENTER, &proxy, theme::sans(font_size::SM), p.text2, rect.right() - pad - px);
     icons::paint(&painter, "cpu", Rect::from_min_size(pos2(rect.left() + pad, y + 22.0), vec2(14.0, 14.0)), p.text3);
     let summary = fingerprint::summary(&profile.fingerprint, &app.facts);
     paint_text_clipped(

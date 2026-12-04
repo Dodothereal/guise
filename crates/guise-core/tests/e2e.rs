@@ -115,7 +115,7 @@ fn profile(name: &str, url: String, seed: u64, hw: u8) -> Profile {
 
 fn start(data: &DataDir, id: &str) -> std::thread::JoinHandle<i32> {
     let (data, id) = (data.clone(), id.to_string());
-    std::thread::spawn(move || supervisor::run(data, id))
+    std::thread::spawn(move || supervisor::run(data, id, Vec::new()))
 }
 
 fn stop(data: &DataDir, id: &str, handle: std::thread::JoinHandle<i32>) {

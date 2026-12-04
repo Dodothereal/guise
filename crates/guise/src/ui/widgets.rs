@@ -595,7 +595,11 @@ pub fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, description: &str) ->
         ui.painter().galley(pos2(rect.left(), top + title_h + 2.0), g, p.text3);
     }
     let sw = Rect::from_min_size(pos2(rect.right() - switch_w, rect.center().y - 12.0), vec2(switch_w, 24.0));
-    let res = ui.put(sw, |ui: &mut Ui| switch_control(ui, on, title));
+    // A child, not `put`: `put` would move the layout cursor back up to the switch's bottom edge.
+    let res = {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sw));
+        switch_control(&mut child, on, title)
+    };
     if !description.is_empty() {
         let d = description.to_string();
         ui.ctx().accesskit_node_builder(res.id, |b| b.set_description(d));
@@ -993,9 +997,9 @@ pub fn callout(ui: &mut Ui, tone: Tone, icon: &str, title: &str, body: &str) {
     });
 }
 
-/// Empty state: what the thing is, and the one action that fixes it. `creates` puts a plus on
-/// the button, for actions that make something new.
-pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str, action: Option<&str>, creates: bool) -> bool {
+/// Empty state: what the thing is, and the one action that fixes it, with an optional icon. The
+/// page's header keeps the one primary button, so this one is secondary.
+pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str, action: Option<&str>, action_icon: Option<&str>) -> bool {
     let p = pal();
     let mut clicked = false;
     ui.vertical_centered(|ui| {
@@ -1017,7 +1021,10 @@ pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, body: &str, action: Opt
         });
         if let Some(a) = action {
             ui.add_space(space::S5);
-            let b = if creates { Button::primary(a).icon("plus") } else { Button::new(a) };
+            let b = match action_icon {
+                Some(ic) => Button::new(a).icon(ic),
+                None => Button::new(a),
+            };
             if ui.add(b).clicked() {
                 clicked = true;
             }

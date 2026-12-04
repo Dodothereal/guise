@@ -412,6 +412,8 @@ pub struct BridgeStats {
     pub successes: AtomicU64,
     /// Connections the proxy itself failed (unreachable, wrong password, no answer).
     pub failures: AtomicU64,
+    /// Failures since the last connection that worked: above zero while the proxy is failing.
+    pub streak: AtomicU64,
     pub bytes_up: AtomicU64,
     pub bytes_down: AtomicU64,
     /// What the proxy said the last time it failed.
@@ -478,6 +480,7 @@ async fn serve_client(mut client: TcpStream, upstream: &ProxyConfig, stats: &Bri
     match connect(Some(upstream), &host, port, Duration::from_secs(20)).await {
         Ok(mut remote) => {
             stats.successes.fetch_add(1, Ordering::Relaxed);
+            stats.streak.store(0, Ordering::Relaxed);
             client.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await?;
             let (up, down) = tokio::io::copy_bidirectional(&mut client, &mut remote).await.unwrap_or((0, 0));
             stats.bytes_up.fetch_add(up, Ordering::Relaxed);
@@ -498,6 +501,7 @@ async fn serve_client(mut client: TcpStream, upstream: &ProxyConfig, stats: &Bri
                 crate::log_info!("bridge: the proxy could not reach a site");
             } else {
                 stats.failures.fetch_add(1, Ordering::Relaxed);
+                stats.streak.fetch_add(1, Ordering::Relaxed);
                 if let Ok(mut last) = stats.last_error.lock() {
                     last.clone_from(&e.message);
                 }

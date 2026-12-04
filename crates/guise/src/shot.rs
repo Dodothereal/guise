@@ -3,7 +3,8 @@
 //! `GUISE_SCREENSHOT=out.png GUISE_SCREEN=editor:identity GUISE_THEME=light guise`
 //! opens the manager on that screen, waits for animations to settle, saves a PNG and quits.
 //! Screens: profiles, grid, selection, proxies, settings[:section], editor[:tab], new, palette,
-//! bulk, import, welcome, delete, menu. `GUISE_RUNNING=n` shows the first n profiles as running.
+//! bulk, import, welcome, delete, menu. `GUISE_RUNNING=n` shows the first n profiles as running;
+//! `GUISE_GROUP=<name>` opens a group's page.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,6 +119,12 @@ impl Plan {
                 }
             }
             _ => {}
+        }
+        // A group's page: GUISE_GROUP=<group name>.
+        if let Ok(name) = std::env::var("GUISE_GROUP")
+            && let Some(g) = app.groups.iter().find(|g| g.name == name)
+        {
+            app.group_filter = Some(g.id.clone());
         }
         // Exercise the real launch path: GUISE_LAUNCH=<profile name>.
         if let Ok(name) = std::env::var("GUISE_LAUNCH")

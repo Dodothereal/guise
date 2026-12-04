@@ -14,8 +14,10 @@ use guise_core::{DataDir, Store, net, supervisor};
 use tokio::sync::mpsc as tmpsc;
 
 pub enum Cmd {
+    /// Start a profile; `urls` open once it is up (in the first tab when nothing is restored).
     Launch {
         id: String,
+        urls: Vec<String>,
     },
     Stop {
         id: String,
@@ -149,12 +151,12 @@ async fn run(data: DataDir, ctx: egui::Context, mut rx: tmpsc::UnboundedReceiver
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
-            Cmd::Launch { id } => {
+            Cmd::Launch { id, urls } => {
                 let data = data.clone();
                 let out = out.clone();
                 let exe = exe.clone();
                 let watching = watching.clone();
-                tokio::spawn(async move { launch(data, exe, id, out, watching).await });
+                tokio::spawn(async move { launch(data, exe, id, urls, out, watching).await });
             }
             Cmd::Watch { id } => {
                 let data = data.clone();
@@ -241,8 +243,8 @@ async fn run(data: DataDir, ctx: egui::Context, mut rx: tmpsc::UnboundedReceiver
     }
 }
 
-async fn launch(data: DataDir, exe: PathBuf, id: String, out: Out, watching: std::sync::Arc<std::sync::Mutex<HashSet<String>>>) {
-    let mut child = match guise_core::launcher::spawn_supervisor(&exe, &data, &id) {
+async fn launch(data: DataDir, exe: PathBuf, id: String, urls: Vec<String>, out: Out, watching: std::sync::Arc<std::sync::Mutex<HashSet<String>>>) {
+    let mut child = match guise_core::launcher::spawn_supervisor(&exe, &data, &id, &urls) {
         Ok(c) => c,
         Err(e) => {
             out.send(Event::LaunchFailed { id, error: format!("Could not start the profile: {e}") });
@@ -290,7 +292,15 @@ async fn watch(id: String, conn: Box<dyn ipc::Conn>, out: Out, watching: std::sy
         }
     }
     let (mut r, _w) = Channel::new(conn).split();
+    // Only the page count of the stats is shown, so only a change in it wakes the window.
+    let mut pages: Option<u32> = None;
     while let Some(ev) = r.recv::<SupEvent>().await {
+        if let SupEvent::Stats { pages: n, .. } = &ev {
+            if pages == Some(*n) {
+                continue;
+            }
+            pages = Some(*n);
+        }
         out.send(Event::Sup { id: id.clone(), event: ev });
     }
     watching.lock().expect("watching").remove(&id);

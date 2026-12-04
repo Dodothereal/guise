@@ -134,7 +134,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(space::S10);
         if app.settings != before {
             if app.settings.ui_scale != before.ui_scale {
-                ui.ctx().set_zoom_factor(app.settings.ui_scale.clamp(0.8, 1.6));
+                ui.ctx().set_zoom_factor(app.effective_zoom(ui.ctx()));
             }
             app.save_settings();
         }
@@ -191,6 +191,10 @@ fn appearance(app: &mut App, ui: &mut Ui) {
     let options: Vec<(u32, String)> = [80u32, 90, 100, 110, 125, 140, 160].iter().map(|v| (*v, format!("{v}%"))).collect();
     if w::select(ui, "ui-scale", "Interface scale", &mut pct, &options, 140.0).changed() {
         app.settings.ui_scale = pct as f32 / 100.0;
+    }
+    let shown = (app.effective_zoom(ui.ctx()) * 100.0).round() as u32;
+    if shown < pct {
+        note(ui, &format!("Shown at {shown}% so that everything fits this window. Make the window larger to use {pct}%."));
     }
     group(ui, "Motion");
     w::segmented(

@@ -45,9 +45,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let sub = if app.proxies.is_empty() {
         "Give profiles their own IP address and location".to_string()
     } else {
-        let mut s = format!("{} saved · {} working", app.proxies.len(), checked_ok);
+        let mut s = format!("{} saved  \u{b7}  {} working", app.proxies.len(), checked_ok);
         if failing > 0 {
-            s.push_str(&format!(" · {failing} failing"));
+            s.push_str(&format!("  \u{b7}  {failing} failing"));
         }
         s
     };
@@ -63,7 +63,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 "No saved proxies",
                 "Saved proxies can be shared out across many profiles at once. Paste a whole list from your provider, in any common format.",
                 Some("Import proxies"),
-                true,
+                Some("download"),
             ) {
                 app.dialog = Some(Dialog::import_proxies(None));
             }
@@ -261,11 +261,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 }
                             }
                             (_, Some(c)) => {
-                                let br = Rect::from_min_size(
-                                    pos2(cell.left() + space::S2, cy - 11.0),
-                                    vec2(w::badge_width(ui, "Unreachable", true), 22.0),
-                                );
-                                paint_badge(ui, br, "Unreachable", Tone::Danger, true);
+                                // Named by what went wrong; the full message is in the tooltip.
+                                let err = c.error.clone().unwrap_or_default();
+                                let label = if err.contains("username or password") || err.contains("user id") {
+                                    "Login refused"
+                                } else if err.contains("in time") || err.contains("timed out") {
+                                    "No answer"
+                                } else if err.contains("Could not reach") || err.contains("refused") || err.is_empty() {
+                                    "Unreachable"
+                                } else {
+                                    "Failed"
+                                };
+                                let br = Rect::from_min_size(pos2(cell.left() + space::S2, cy - 11.0), vec2(w::badge_width(ui, label, true), 22.0));
+                                paint_badge(ui, br, label, Tone::Danger, true);
                                 let hr = ui.interact(br, ui.scope_id().with("err"), Sense::hover());
                                 hr.on_hover_text(c.error.clone().unwrap_or_default());
                             }

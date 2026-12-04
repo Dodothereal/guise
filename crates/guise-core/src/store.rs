@@ -53,7 +53,7 @@ impl Store {
         let dirs: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).collect();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
         let chunk = dirs.len().div_ceil(threads).max(1);
-        let results: Vec<Result<Profile, String>> = std::thread::scope(|s| {
+        let results: Vec<Result<(Profile, bool), String>> = std::thread::scope(|s| {
             let handles: Vec<_> = dirs
                 .chunks(chunk)
                 .map(|part| {
@@ -67,10 +67,10 @@ impl Store {
                                 let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
                                 Some(
                                     read_profile_file(&file)
-                                        .map(|mut p| {
+                                        .map(|(mut p, restored)| {
                                             // The folder name is the source of truth for the id.
                                             p.id = name.clone();
-                                            p
+                                            (p, restored)
                                         })
                                         .map_err(|_| name),
                                 )
@@ -85,7 +85,12 @@ impl Store {
         let mut damaged = Vec::new();
         for r in results {
             match r {
-                Ok(p) => out.push(p),
+                Ok((p, restored)) => {
+                    if restored {
+                        self.note_restored(&p.name);
+                    }
+                    out.push(p);
+                }
                 Err(id) => damaged.push(id),
             }
         }
@@ -98,9 +103,16 @@ impl Store {
         if !is_valid_id(id) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile id"));
         }
-        let mut p: Profile = read_profile_file(&self.dir.profile_file(id))?;
+        let (mut p, restored) = read_profile_file(&self.dir.profile_file(id))?;
+        if restored {
+            self.note_restored(&p.name);
+        }
         p.id = id.to_string();
         Ok(p)
+    }
+
+    fn note_restored(&self, name: &str) {
+        self.note(format!("The file of profile \u{201c}{name}\u{201d} was damaged and has been restored from its backup."));
     }
 
     pub fn save_profile(&self, p: &Profile) -> io::Result<()> {
@@ -463,15 +475,25 @@ fn write_with_backup<T: Serialize + ?Sized>(file: &Path, value: &T) -> io::Resul
 }
 
 /// Read a `profile.json`, falling back to its backup (and restoring it) if it is damaged.
-fn read_profile_file(file: &Path) -> io::Result<Profile> {
-    let mut p = read_profile_raw(file)?;
+/// Read a `profile.json` (and whether it had to be restored from its backup). A profile from an
+/// older version is brought up to date and written back; one without a backup gets one.
+fn read_profile_file(file: &Path) -> io::Result<(Profile, bool)> {
+    let (mut p, restored) = read_profile_raw(file)?;
+    let before = p.schema;
     migrate(&mut p);
-    Ok(p)
+    if p.schema != before {
+        let _ = write_with_backup(file, &p);
+    } else if !backup_path(file).exists()
+        && let Ok(bytes) = fs::read(file)
+    {
+        let _ = write_atomic(&backup_path(file), &bytes);
+    }
+    Ok((p, restored))
 }
 
-fn read_profile_raw(file: &Path) -> io::Result<Profile> {
+fn read_profile_raw(file: &Path) -> io::Result<(Profile, bool)> {
     match read_json::<Profile>(file) {
-        Ok(p) => Ok(p),
+        Ok(p) => Ok((p, false)),
         Err(e) => {
             let backup = backup_path(file);
             match read_json::<Profile>(&backup) {
@@ -479,7 +501,7 @@ fn read_profile_raw(file: &Path) -> io::Result<Profile> {
                     log_warn!("{} was damaged ({e}); restored the previous version", file.display());
                     let _ = fs::copy(file, file.with_extension("json.damaged"));
                     let _ = fs::copy(&backup, file);
-                    Ok(p)
+                    Ok((p, true))
                 }
                 Err(_) => {
                     log_error!("could not read {}: {e}", file.display());
@@ -593,6 +615,15 @@ mod tests {
             (got.schema, got.fingerprint.hardware_concurrency, got.fingerprint.device_memory, got.fingerprint.rects_noise),
             (PROFILE_SCHEMA, 0, 0, false)
         );
+        // Written back, with a backup, so it survives damage like a profile saved today.
+        let on_disk: Profile = read_json(&store.dir.profile_file(&id)).unwrap();
+        assert_eq!(on_disk.schema, PROFILE_SCHEMA);
+        assert!(backup_path(&store.dir.profile_file(&id)).exists());
+        // A profile restored from its backup is reported once.
+        fs::write(store.dir.profile_file(&id), b"{").unwrap();
+        assert_eq!(store.load_profiles().len(), 1);
+        let problems = store.take_problems();
+        assert!(problems.len() == 1 && problems[0].contains("Old") && problems[0].contains("restored"), "{problems:?}");
         util::remove_dir_all_retry(&root).unwrap();
     }
 

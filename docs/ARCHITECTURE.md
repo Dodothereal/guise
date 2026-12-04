@@ -103,6 +103,7 @@ data folder; starting a second brings the first to the front.
 
 `GUISE_SCREENSHOT=<file.png>` with `GUISE_SCREEN=<screen>` (profiles, grid, selection, proxies,
 settings[:section], editor[:tab], new, palette, bulk, import, welcome, delete, menu), optionally
-`GUISE_THEME`, `GUISE_ACCENT`, `GUISE_DENSITY`, `GUISE_RUNNING=<n>` and `GUISE_LAUNCH=<name>`, opens
+`GUISE_THEME`, `GUISE_ACCENT`, `GUISE_DENSITY`, `GUISE_RUNNING=<n>`, `GUISE_GROUP=<name>` and
+`GUISE_LAUNCH=<name>`, opens
 that screen, waits for the animations to settle, saves a PNG and quits. It's used for the README and
 for visual review.

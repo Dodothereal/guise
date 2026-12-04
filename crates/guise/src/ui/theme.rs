@@ -73,7 +73,7 @@ fn accent_base(a: AccentPref) -> (Rgba, Rgba) {
         AccentPref::Azure => (Rgba(0.5, 0.6, 1.0, 1.0), Rgba(0.17, 0.3, 0.86, 1.0)),
         AccentPref::Jade => (Rgba(0.24, 0.8, 0.78, 1.0), Rgba(0.0, 0.43, 0.45, 1.0)),
         AccentPref::Rose => (Rgba(0.94, 0.5, 0.86, 1.0), Rgba(0.64, 0.12, 0.52, 1.0)),
-        AccentPref::Gold => (Rgba(0.7, 0.86, 0.3, 1.0), Rgba(0.29, 0.43, 0.0, 1.0)),
+        AccentPref::Gold => (Rgba(0.7, 0.86, 0.3, 1.0), Rgba(0.4, 0.42, 0.0, 1.0)),
         AccentPref::Graphite => (Rgba(0.9, 0.89, 0.88, 1.0), Rgba(0.17, 0.15, 0.14, 1.0)),
     }
 }

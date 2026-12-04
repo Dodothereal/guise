@@ -16,12 +16,40 @@
   - canvases drawn with WebGPU or as bitmaps, encoded with `toDataURL`, `toBlob` or
     `convertToBlob`.
 
+### Fixed
+
+From a second round of reviews:
+
+- Long group or profile names no longer push the page header, or a confirmation dialog, out of the
+  window: page titles are shortened and dialog titles wrap.
+- Settings rows no longer overlap the control below them.
+- At 720 × 520 a dialog's buttons stay in view while its body scrolls, the empty Profiles page
+  scrolls, and selecting the first profile no longer makes the table jump. A large interface size
+  waits for a window big enough for it (Settings says so).
+- A proxy that stops working while a profile runs stays marked on its row, also in a manager opened
+  later, and in `guise status`. `guise status` and `guise list` show crashed and failed profiles.
+- `guise launch <profile> --url <page>` opens the page in the first tab instead of next to an empty
+  one, and says so when the profile was already running. `guise stop --all` stops every profile at
+  once. `guise doctor` checks every data file and exits with an error when one is damaged.
+- A profile file restored from its backup is reported; damaged data stays on the Profiles page as a
+  notice until dismissed. Profiles from 0.1.0 are brought up to date on disk and get a backup.
+- The manager's idle CPU no longer grows with the number of running profiles.
+- The Delete dialog counts only the profiles it will delete (running ones are skipped); proxy
+  checks name the failure ("Login refused", "No answer"); the table and the cards show groups,
+  proxies, pins and progress the same way; empty screens keep one primary button; the Lime accent
+  no longer looks like the "running" green.
+
 ### Performance
 
 - Measured and published in the README: about 0.13 s from launch to first frame (0.22 s with
   3,000 profiles), about 50 MB of memory, no CPU while idle, ~3 MB per running profile's
   supervisor, and a browser ready about half a second after Launch. `GUISE_TIMING=1` prints the
   time to first frame, which is also logged on every start.
+
+### Verified
+
+- Extensions: a Chrome Web Store extension installed in a profile stays installed across restarts,
+  and Chrome never reset the profile's protected settings after Guise prepared it.
 
 ### Release
 

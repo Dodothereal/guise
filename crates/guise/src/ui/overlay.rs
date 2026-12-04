@@ -99,14 +99,32 @@ pub fn dialog(ctx: &Context, id: Id, open: bool, origin: Option<Rect>, title: &s
             .shadow(Shadow { offset: [0, 18], blur: 48, spread: 0, color: p.shadow });
         frame.show(ui, |ui| {
             ui.set_width(w * scale - space::S6 * 2.0);
-            ui.horizontal(|ui| {
-                super::widgets::label(ui, title, theme::display(font_size::XL), p.text);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, "x", "Close").clicked() {
-                        keep = false;
-                    }
-                });
-            });
+            // The title wraps (up to three lines) inside the dialog, however long a name in it is;
+            // the close button stays on its first line.
+            let avail = ui.available_width();
+            let close = 28.0;
+            let mut job = egui::text::LayoutJob::single_section(title.to_owned(), egui::TextFormat::simple(theme::display(font_size::XL), p.text));
+            job.wrap = egui::text::TextWrapping {
+                max_width: (avail - close - space::S3).max(40.0),
+                max_rows: 3,
+                break_anywhere: false,
+                overflow_character: Some('\u{2026}'),
+            };
+            let galley = ui.painter().layout_job(job);
+            let first_line = galley.rows.first().map(|r| r.rect().height()).unwrap_or(close);
+            let height = galley.size().y.max(close);
+            let (row, heading) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
+            heading.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, title));
+            let text_top = row.top() + (height - galley.size().y) / 2.0;
+            ui.painter().galley(pos2(row.left(), text_top), galley, p.text);
+            let close_rect = Rect::from_min_size(
+                pos2(row.right() - close, text_top + ((first_line - close) / 2.0).max(-text_top + row.top())),
+                vec2(close, close),
+            );
+            let mut c = ui.new_child(UiBuilder::new().max_rect(close_rect));
+            if icon_button(&mut c, "x", "Close").clicked() {
+                keep = false;
+            }
             ui.add_space(space::S4);
             let used = ui.min_rect().height();
             let body_max = (max_h - space::S6 * 2.0 - used).max(96.0);

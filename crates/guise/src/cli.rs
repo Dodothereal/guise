@@ -170,8 +170,10 @@ fn list(store: &Store, json: bool) -> Result<(), String> {
         let rows: Vec<serde_json::Value> = profiles
             .iter()
             .map(|p| {
+                let running = store.is_running(&p.id);
                 serde_json::json!({
-                    "id": p.id, "name": p.name, "running": store.is_running(&p.id),
+                    "id": p.id, "name": p.name, "running": running,
+                    "last_error": if running { None } else { supervisor::read_stats(&store.dir, &p.id).last_error },
                     "proxy": match &p.proxy { ProxySetting::Direct => None, ProxySetting::Saved { id } => Some(format!("saved:{id}")), ProxySetting::Custom(c) => Some(c.display()) },
                     "fingerprint": fingerprint::summary(&p.fingerprint, &facts),
                 })
@@ -191,7 +193,15 @@ fn list(store: &Store, json: bool) -> Result<(), String> {
             ProxySetting::Saved { id } => format!("saved:{id}"),
             ProxySetting::Custom(c) => c.display(),
         };
-        let state = if store.is_running(&p.id) { "running" } else { "stopped" };
+        let state = if store.is_running(&p.id) {
+            "running"
+        } else {
+            match supervisor::read_stats(&store.dir, &p.id).last_error {
+                Some(e) if e.contains("crashed") => "crashed",
+                Some(_) => "failed",
+                None => "stopped",
+            }
+        };
         out!("{:<14} {:<28} {:<9} {}", p.id, truncate(&p.name, 28), state, proxy);
     }
     Ok(())
@@ -276,11 +286,16 @@ fn launch(store: &Store, rest: &[String]) -> Result<(), String> {
                 let _ = ipc::request(&store.dir, &p.id, &SupCommand::Focus).await;
             }
         });
-        out!("{} is already running.", p.name);
+        match urls.len() {
+            0 => out!("{} is already running.", p.name),
+            1 => out!("Opened the page in {}.", p.name),
+            n => out!("Opened {n} pages in {}.", p.name),
+        }
         return Ok(());
     }
     let exe = guise_core::launcher::self_exe();
-    let mut child = guise_core::launcher::spawn_supervisor(&exe, &store.dir, &p.id).map_err(|e| format!("Could not start: {e}"))?;
+    // The pages go along with the start, so they open in the first tab instead of next to it.
+    let mut child = guise_core::launcher::spawn_supervisor(&exe, &store.dir, &p.id, &urls).map_err(|e| format!("Could not start: {e}"))?;
     // Wait until the browser is up (or the supervisor gives up) so errors reach the terminal.
     let rt = rt();
     let outcome = rt.block_on(async {
@@ -314,9 +329,6 @@ fn launch(store: &Store, rest: &[String]) -> Result<(), String> {
     });
     match outcome {
         Ok(version) => {
-            for u in &urls {
-                let _ = rt.block_on(ipc::request(&store.dir, &p.id, &SupCommand::OpenUrl { url: u.clone() }));
-            }
             out!("Started {} ({version}).", p.name);
             Ok(())
         }
@@ -332,19 +344,22 @@ fn stop(store: &Store, rest: &[String]) -> Result<(), String> {
         let key = pos.first().ok_or("Which profile? guise stop <name|id> or --all")?;
         vec![find(store, key)?]
     };
+    let (running, idle): (Vec<Profile>, Vec<Profile>) = targets.into_iter().partition(|p| store.is_running(&p.id));
+    for p in &idle {
+        out!("{} is not running.", p.name);
+    }
+    // Ask them all at once, then wait for all: one slow browser doesn't hold up the others.
     let rt = rt();
-    for p in targets {
-        if !store.is_running(&p.id) {
-            out!("{} is not running.", p.name);
-            continue;
-        }
-        rt.block_on(async {
+    rt.block_on(async {
+        for p in &running {
             let _ = ipc::request(&store.dir, &p.id, &SupCommand::Stop).await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-            while store.is_running(&p.id) && tokio::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        });
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while running.iter().any(|p| store.is_running(&p.id)) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    for p in &running {
         out!("{} {}.", p.name, if store.is_running(&p.id) { "is still stopping" } else { "stopped" });
     }
     Ok(())
@@ -364,16 +379,24 @@ fn status(store: &Store, rest: &[String]) -> Result<(), String> {
     for p in profiles {
         let ev = rt.block_on(ipc::request(&store.dir, &p.id, &SupCommand::Status)).ok().flatten();
         match ev {
-            Some(SupEvent::State { state, browser_pid, version, started_at, .. }) => out!(
-                "{} ({}): {:?}, browser pid {}, {}, up {}s",
-                p.name,
-                p.id,
-                state,
-                browser_pid.map(|x| x.to_string()).unwrap_or("-".into()),
-                version.unwrap_or_default(),
-                guise_core::util::now() - started_at
-            ),
-            _ => out!("{} ({}): stopped", p.name, p.id),
+            Some(SupEvent::State { state, browser_pid, version, started_at, warning, .. }) => {
+                out!(
+                    "{} ({}): {:?}, browser pid {}, {}, up {}s",
+                    p.name,
+                    p.id,
+                    state,
+                    browser_pid.map(|x| x.to_string()).unwrap_or("-".into()),
+                    version.unwrap_or_default(),
+                    guise_core::util::now() - started_at
+                );
+                if let Some(w) = warning {
+                    out!("  warning: {w}");
+                }
+            }
+            _ => match supervisor::read_stats(&store.dir, &p.id).last_error {
+                Some(e) => out!("{} ({}): stopped. Last run: {e}", p.name, p.id),
+                None => out!("{} ({}): stopped", p.name, p.id),
+            },
         }
     }
     Ok(())
@@ -415,6 +438,7 @@ fn doctor(store: &Store) -> Result<(), String> {
     let running = profiles.iter().filter(|p| store.is_running(&p.id)).count();
     out!("Profiles: {} ({} running)", profiles.len(), running);
     out!("Saved proxies: {}", store.load_proxies().len());
+    out!("Groups: {}", store.load_groups().len());
     let problems = store.take_problems();
     for p in &problems {
         out!("Problem: {p}");
@@ -425,8 +449,10 @@ fn doctor(store: &Store) -> Result<(), String> {
     }
     if problems.is_empty() && damaged.is_empty() {
         out!("Data: no damaged files");
+        Ok(())
+    } else {
+        Err("Some data files were damaged; see the problems above.".into())
     }
-    Ok(())
 }
 
 /// Sample data for trying Guise out and for screenshots. Refuses to touch a folder with profiles.

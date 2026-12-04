@@ -1,6 +1,6 @@
 //! Modal dialogs: confirmations and the multi-step tasks that need focus.
 
-use egui::{Align, Context, Id, Layout, Rect, Sense, Ui, vec2};
+use egui::{Align, Context, Id, Layout, Rect, Sense, Ui, pos2, vec2};
 use fluid::{font_size, height, space};
 use guise_core::model::*;
 use guise_core::store::{self, ClearKind, CloneMode};
@@ -189,12 +189,27 @@ impl CloneDialog {
 
 fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(space::S5);
-    // One row as tall as the buttons, so they sit right under the content however tall the
-    // dialog's body may grow.
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), height::MD), Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = space::S2;
-        add(ui);
-    });
+    let width = ui.available_width();
+    let h = height::MD;
+    // Right under the content, unless the dialog's body scrolls: then the buttons stay in view at
+    // the bottom of what can be seen, over the content, instead of scrolling away with it.
+    let natural = ui.cursor().top();
+    let top = natural.min(ui.clip_rect().bottom() - h);
+    let left = ui.cursor().left();
+    ui.allocate_space(vec2(width, h));
+    let rect = Rect::from_min_size(pos2(left, top), vec2(width, h));
+    if top < natural - 0.5 {
+        let p = pal();
+        let back =
+            Rect::from_min_max(pos2(rect.left() - space::S6, rect.top() - space::S3), pos2(rect.right() + space::S6, rect.bottom() + space::S6));
+        ui.painter().rect_filled(back, 0.0, p.surface2);
+        ui.painter().hline(back.x_range(), back.top(), egui::Stroke::new(1.0, p.line));
+        // Nothing underneath can be clicked through the backdrop.
+        let _ = ui.interact(back.intersect(ui.clip_rect()), ui.scope_id().with("footer-shield"), Sense::CLICK);
+    }
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
+    row.spacing_mut().item_spacing.x = space::S2;
+    add(&mut row);
 }
 
 fn body_text(ui: &mut Ui, text: &str) {
@@ -306,8 +321,15 @@ pub fn show(app: &mut App, ctx: &Context) {
                     );
                 }
                 footer(ui, |ui| {
-                    let label = if n == 1 { "Delete profile".to_string() } else { format!("Delete {n} profiles") };
-                    if ui.add(Button::new(&label).kind(Kind::DangerSolid).icon("trash")).clicked() {
+                    // The button counts what it will actually delete: running profiles are skipped.
+                    let deletable = n - running;
+                    let label = match (n, deletable) {
+                        (1, _) => "Delete profile".to_string(),
+                        (_, 0) => "Delete".to_string(),
+                        (_, 1) => "Delete 1 profile".to_string(),
+                        (_, d) => format!("Delete {d} profiles"),
+                    };
+                    if ui.add(Button::new(&label).kind(Kind::DangerSolid).icon("trash").enabled(deletable > 0)).clicked() {
                         app.delete_profiles(ctx, &ids2);
                         done = true;
                     }

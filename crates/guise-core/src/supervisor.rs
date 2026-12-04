@@ -31,8 +31,9 @@ pub const EXIT_PROXY: i32 = 4;
 /// How long a looked-up proxy location is trusted before it is checked again in the background.
 const GEO_REFRESH_SECS: i64 = 30 * 60;
 
-/// Run a supervisor for `id` until its browser exits. Returns the process exit code.
-pub fn run(data: DataDir, id: String) -> i32 {
+/// Run a supervisor for `id` until its browser exits. `urls` are pages to open once it is up (in
+/// the first tab when nothing is restored). Returns the process exit code.
+pub fn run(data: DataDir, id: String, urls: Vec<String>) -> i32 {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -40,7 +41,7 @@ pub fn run(data: DataDir, id: String) -> i32 {
             return EXIT_FAILED;
         }
     };
-    rt.block_on(main_async(data, id))
+    rt.block_on(main_async(data, id, urls))
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -83,14 +84,40 @@ struct Shared {
     id: String,
     pid: u32,
     started_at: i64,
+    /// The latest state, so that a warning can be added to it.
+    current: std::sync::Mutex<StatusFile>,
 }
 
 impl Shared {
     fn set_state(&self, state: RunState, browser_pid: Option<u32>, version: Option<String>, error: Option<String>) {
-        let ev = SupEvent::State { state, pid: self.pid, browser_pid, version: version.clone(), started_at: self.started_at, error: error.clone() };
+        let snapshot = {
+            let mut c = self.current.lock().expect("state");
+            c.state = Some(state);
+            c.browser_pid = browser_pid;
+            c.version = version;
+            c.error = error;
+            if state == RunState::Exited {
+                c.warning = None;
+            }
+            c.clone()
+        };
+        self.publish(snapshot);
+    }
+
+    /// Send the state to everyone listening, keep it for new listeners, and write it to disk.
+    fn publish(&self, s: StatusFile) {
+        let ev = SupEvent::State {
+            state: s.state.unwrap_or(RunState::Starting),
+            pid: self.pid,
+            browser_pid: s.browser_pid,
+            version: s.version.clone(),
+            started_at: self.started_at,
+            error: s.error.clone(),
+            warning: s.warning.clone(),
+        };
         let _ = self.state.send(ev.clone());
         let _ = self.events.send(ev);
-        let status = StatusFile { state: Some(state), pid: self.pid, browser_pid, version, started_at: self.started_at, error };
+        let status = StatusFile { pid: self.pid, started_at: self.started_at, ..s };
         let _ = store::write_json(&self.data.status_file(&self.id), &status);
     }
     fn notice(&self, warning: bool, message: impl Into<String>) {
@@ -102,16 +129,23 @@ impl Shared {
         }
         let _ = self.events.send(SupEvent::Notice { warning, message });
     }
-    /// A problem that lasts while the profile runs (or `None` once it is over).
+    /// A problem that lasts while the profile runs (or `None` once it is over). It is part of
+    /// the state from then on, so a manager opened later or `guise status` sees it too.
     fn warning(&self, message: Option<String>) {
         if let Some(m) = &message {
             log_warn!("{m}");
         }
+        let snapshot = {
+            let mut c = self.current.lock().expect("state");
+            c.warning.clone_from(&message);
+            c.clone()
+        };
         let _ = self.events.send(SupEvent::Warning { message });
+        self.publish(snapshot);
     }
 }
 
-async fn main_async(data: DataDir, id: String) -> i32 {
+async fn main_async(data: DataDir, id: String, urls: Vec<String>) -> i32 {
     if !store::is_valid_id(&id) {
         eprintln!("invalid profile id");
         return EXIT_FAILED;
@@ -135,9 +169,9 @@ async fn main_async(data: DataDir, id: String) -> i32 {
     let (events, _) = broadcast::channel::<SupEvent>(128);
     let pid = std::process::id();
     let started_at = util::now();
-    let initial = SupEvent::State { state: RunState::Starting, pid, browser_pid: None, version: None, started_at, error: None };
+    let initial = SupEvent::State { state: RunState::Starting, pid, browser_pid: None, version: None, started_at, error: None, warning: None };
     let (state_tx, state_rx) = watch::channel(initial);
-    let shared = Shared { events: events.clone(), state: state_tx, data: data.clone(), id: id.clone(), pid, started_at };
+    let shared = Shared { events: events.clone(), state: state_tx, data: data.clone(), id: id.clone(), pid, started_at, current: Default::default() };
     shared.set_state(RunState::Starting, None, None, None);
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SupCommand>();
@@ -177,7 +211,7 @@ async fn main_async(data: DataDir, id: String) -> i32 {
         });
     }
 
-    let code = match supervise(&shared, cmd_rx).await {
+    let code = match supervise(&shared, cmd_rx, urls).await {
         Ok((code, error)) => {
             update_stats(&data, &id, |s| {
                 s.last_exit_at = util::now();
@@ -340,7 +374,11 @@ fn exit_text(exit: Option<cdp::Exit>) -> String {
     }
 }
 
-async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupCommand>) -> Result<(i32, Option<String>), (i32, String)> {
+async fn supervise(
+    shared: &Shared,
+    mut cmd_rx: mpsc::UnboundedReceiver<SupCommand>,
+    urls: Vec<String>,
+) -> Result<(i32, Option<String>), (i32, String)> {
     let data = &shared.data;
     let id = &shared.id;
     let store = Store::open(data.clone()).map_err(|e| (EXIT_FAILED, format!("Could not open the data folder: {e}")))?;
@@ -518,6 +556,17 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
         launched: Instant::now(),
         restoring: resolved.restore_session,
     };
+    // Pages asked for at launch: in the first tab, unless a session comes back (then in new tabs).
+    let asked: Vec<String> = urls.iter().map(|u| normalize_url(u)).filter(|u| !u.is_empty()).collect();
+    if resolved.restore_session {
+        for u in &asked {
+            ctx.open(u);
+        }
+    } else if !asked.is_empty() {
+        let mut first = asked;
+        first.append(&mut ctx.startup_urls);
+        ctx.startup_urls = first;
+    }
 
     shared.set_state(RunState::Running, Some(process.pid), Some(product.clone()), None);
     if let Some(g) = &geo {
@@ -543,6 +592,7 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
     let mut seen_failures = 0u64;
     let mut seen_successes = 0u64;
     let mut warned = false;
+    let mut last_stats = (u32::MAX, 0u64, 0u64);
     let mut stats_tick = tokio::time::interval(Duration::from_secs(5));
     stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sigterm = shutdown_signal();
@@ -633,20 +683,27 @@ async fn supervise(shared: &Shared, mut cmd_rx: mpsc::UnboundedReceiver<SupComma
                 use std::sync::atomic::Ordering::Relaxed;
                 let (up, down) = bridge.as_ref().map(|b| (b.stats.bytes_up.load(Relaxed), b.stats.bytes_down.load(Relaxed))).unwrap_or((0, 0));
                 if let Some(b) = &bridge {
-                    // Tell the user once when the proxy starts failing, and again when it recovers.
+                    // Tell the user once when the proxy starts failing (its latest connections failed),
+                    // and again when a connection works again.
                     let failures = b.stats.failures.load(Relaxed);
                     let successes = b.stats.successes.load(Relaxed);
-                    if failures > seen_failures && successes == seen_successes && !warned {
+                    let failing = b.stats.streak.load(Relaxed) > 0;
+                    if failing && failures > seen_failures && !warned {
                         warned = true;
                         shared.warning(Some(format!("The proxy stopped working: {}. Pages won't load until it's back.", b.stats.last_error().trim_end_matches('.'))));
-                    } else if warned && successes > seen_successes && failures == seen_failures {
+                    } else if warned && !failing && successes > seen_successes {
                         warned = false;
                         shared.warning(None);
                     }
                     seen_failures = failures;
                     seen_successes = successes;
                 }
-                let _ = shared.events.send(SupEvent::Stats { pages: ctx.pages.len() as u32, bytes_up: up, bytes_down: down });
+                // Only when something changed: each event wakes every manager that is open.
+                let now = (ctx.pages.len() as u32, up, down);
+                if now != last_stats {
+                    last_stats = now;
+                    let _ = shared.events.send(SupEvent::Stats { pages: now.0, bytes_up: up, bytes_down: down });
+                }
             },
             _ = &mut sigterm => {
                 if stop_deadline.is_none() {

@@ -110,6 +110,8 @@ pub struct App {
     pub first_frame: bool,
     pub shot: Option<crate::shot::Plan>,
     pub damaged: Vec<String>,
+    /// Problems with the data that stay on the Profiles page until dismissed: (title, details).
+    pub notices: Vec<(String, String)>,
 }
 
 impl App {
@@ -192,6 +194,7 @@ impl App {
             first_frame: true,
             shot: crate::shot::Plan::from_env(),
             damaged,
+            notices: Vec::new(),
         };
         if let Some(plan) = app.shot.take() {
             plan.setup(&mut app, &ctx);
@@ -375,7 +378,9 @@ impl App {
         s.last_opened_at = guise_core::util::now();
         s.open_count += 1;
         s.last_error = None;
-        self.bg.send(Cmd::Launch { id: id.to_string() });
+        // Pages waiting for this profile go along with the start, so no extra tab opens.
+        let urls = self.pending_urls.remove(id).unwrap_or_default();
+        self.bg.send(Cmd::Launch { id: id.to_string(), urls });
         self.touch();
     }
 
@@ -540,9 +545,11 @@ impl App {
         let name = self.profile(&id).map(|p| p.name.clone()).unwrap_or_default();
         let now = self.now;
         match event {
-            SupEvent::State { state, browser_pid, version, started_at, error, .. } => {
+            SupEvent::State { state, browser_pid, version, started_at, error, warning, .. } => {
                 let run = self.runs.entry(id.clone()).or_insert_with(|| Run::starting(now));
                 let was = run.state;
+                // A lasting problem is part of the state, so a manager opened later sees it too.
+                run.warning = warning;
                 // A stop requested here stays "stopping" until the browser is really gone.
                 if !(was == RunState::Stopping && state == RunState::Running) {
                     run.state = state;
@@ -617,6 +624,22 @@ impl App {
                 Some(egui::Theme::Light) => Theme::Light,
                 _ => Theme::Dark,
             },
+        }
+    }
+
+    /// The interface size in use: the chosen one, unless the window is too small for it. Layouts
+    /// need at least 720 x 520 points, so a large size waits for a larger window.
+    pub fn effective_zoom(&self, ctx: &Context) -> f32 {
+        let wanted = self.settings.ui_scale.clamp(0.8, 1.6);
+        let window = ctx.content_rect().size() * ctx.zoom_factor();
+        let fit = (window.x / 720.0).min(window.y / 520.0);
+        wanted.min(fit.max(1.0))
+    }
+
+    fn fit_zoom(&self, ctx: &Context) {
+        let z = self.effective_zoom(ctx);
+        if (ctx.zoom_factor() - z).abs() > 0.001 {
+            ctx.set_zoom_factor(z);
         }
     }
 
@@ -790,6 +813,7 @@ impl eframe::App for App {
         self.now = ctx.input(|i| i.time);
         self.poll_events(&ctx);
         self.ensure_theme(&ctx);
+        self.fit_zoom(&ctx);
         self.pump_launch_queue();
         self.shortcuts(&ctx);
         let p = self.pal.clone();
@@ -844,16 +868,19 @@ impl eframe::App for App {
             }
             if !self.damaged.is_empty() {
                 let n = self.damaged.len();
-                let ids = self.damaged.join(", ");
-                self.toast(
-                    &ctx,
-                    Tone::Warn,
+                let folders: Vec<String> = self.damaged.iter().map(|id| self.store.dir.profile_dir(id).display().to_string()).collect();
+                self.notices.push((
                     if n == 1 { "A profile couldn't be read".to_string() } else { format!("{n} profiles couldn't be read") },
-                    format!("Damaged profile.json in {ids}. Browser data is untouched."),
-                );
+                    format!(
+                        "{} damaged and had no usable backup, so {} not listed. The browser data is untouched in {}.",
+                        if n == 1 { "Its profile.json is" } else { "Their profile.json files are" },
+                        if n == 1 { "it is" } else { "they are" },
+                        folders.join(", ")
+                    ),
+                ));
             }
             for problem in self.store.take_problems() {
-                self.toast(&ctx, Tone::Warn, "A data file was damaged", problem);
+                self.notices.push(("A data file was damaged".to_string(), problem));
             }
             if self.settings.show_onboarding && self.profiles.is_empty() {
                 self.dialog = Some(views::dialogs::Dialog::Welcome);

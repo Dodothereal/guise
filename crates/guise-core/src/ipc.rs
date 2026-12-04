@@ -34,6 +34,9 @@ pub enum SupEvent {
         started_at: i64,
         /// Why it stopped, when it was not asked to.
         error: Option<String>,
+        /// A problem that lasts while it runs, such as a proxy that stopped working.
+        #[serde(default)]
+        warning: Option<String>,
     },
     Geo {
         geo: GeoInfo,
@@ -96,6 +99,8 @@ pub struct StatusFile {
     pub version: Option<String>,
     pub started_at: i64,
     pub error: Option<String>,
+    /// A problem that lasts while it runs.
+    pub warning: Option<String>,
 }
 
 /// A short name for the data folder, the same however its path is spelled (`/tmp/x`,
@@ -298,6 +303,7 @@ mod tests {
             version: Some("Chrome/158".into()),
             started_at: 3,
             error: None,
+            warning: None,
         };
         let s = serde_json::to_string(&e).unwrap();
         assert!(s.contains("\"type\":\"state\"") && s.contains("\"running\""));

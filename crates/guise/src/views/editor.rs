@@ -1138,8 +1138,8 @@ fn advanced(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
     heading(ui, "Window size");
     let wdt = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
     ui.horizontal_top(|ui| {
-        Field::new(&mut ed.win_w).label("Width").hint("Last used").mono().width(wdt).show(ui);
-        Field::new(&mut ed.win_h).label("Height").hint("Last used").mono().width(wdt).show(ui);
+        Field::new(&mut ed.win_w).label("Width").hint("Last used").width(wdt).show(ui);
+        Field::new(&mut ed.win_h).label("Height").hint("Last used").width(wdt).show(ui);
     });
     message(ui, ed.errors.get("window"), "Leave both empty and the browser keeps the size you last used.");
     ui.add_space(space::S4);

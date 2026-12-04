@@ -44,6 +44,17 @@ fn harness_sized(st: &Store, size: [f32; 2]) -> Harness<'static, App> {
     h
 }
 
+/// Start a new profile the way a person would: the header's button, or the welcome card's when
+/// there are no profiles yet.
+fn open_new_profile(h: &mut Harness<'static, App>) {
+    if h.query_by_label("New profile").is_some() {
+        h.get_by_label("New profile").click();
+    } else {
+        h.get_by_label("Create a profile").click();
+    }
+    h.run();
+}
+
 /// Controls a keyboard user can reach that don't say what they are or what they're called.
 fn unnamed_controls(h: &Harness<'_, App>) -> Vec<String> {
     let mut bad = Vec::new();
@@ -82,7 +93,7 @@ fn focused_id(h: &Harness<'_, App>) -> Option<String> {
 fn creates_a_profile() {
     let (st, root) = temp_store();
     let mut h = harness(&st);
-    h.get_by_label("New profile").click();
+    open_new_profile(&mut h);
     h.run();
     let name = h.get_by_role_and_label(Role::TextInput, "Name");
     name.click();
@@ -103,7 +114,7 @@ fn creates_a_profile() {
 fn refuses_an_empty_name() {
     let (st, root) = temp_store();
     let mut h = harness(&st);
-    h.get_by_label("New profile").click();
+    open_new_profile(&mut h);
     h.run();
     h.get_by_role_and_label(Role::TextInput, "Name").click();
     h.run();
@@ -258,7 +269,7 @@ fn every_control_has_a_role_and_a_name() {
     }
     h.get_by_role_and_label(Role::Tab, "Profiles").click();
     h.run();
-    h.get_by_label("New profile").click();
+    open_new_profile(&mut h);
     h.run();
     for tab in ["Overview", "Proxy", "Identity", "Location", "Advanced"] {
         h.get_by_role_and_label(Role::Tab, tab).click();
@@ -302,7 +313,7 @@ fn escape_closes_an_open_list_before_its_dialog() {
     assert!(h.state().dialog.is_none(), "a second Escape closes the dialog");
 
     // The same inside the profile editor.
-    h.get_by_label("New profile").click();
+    open_new_profile(&mut h);
     h.run();
     h.get_by_role_and_label(Role::Tab, "Identity").click();
     h.run();
@@ -318,7 +329,7 @@ fn escape_closes_an_open_list_before_its_dialog() {
 fn the_palette_never_replaces_the_editor() {
     let (st, root) = temp_store();
     let mut h = harness(&st);
-    h.get_by_label("New profile").click();
+    open_new_profile(&mut h);
     h.run();
     h.get_by_role_and_label(Role::TextInput, "Name").click();
     h.run();
@@ -342,7 +353,7 @@ fn tab_stays_inside_an_open_editor() {
     }
     let mut h = harness(&st);
     let behind = focusable_ids(&h);
-    h.get_by_label("New profile").click();
+    open_new_profile(&mut h);
     h.run();
     for i in 0..40 {
         h.key_press(egui::Key::Tab);
@@ -396,5 +407,72 @@ fn dialogs_and_menus_fit_the_smallest_window() {
     h.get_by_label("Delete…").click();
     h.run();
     assert!(h.query_by_label("Delete profile").is_some(), "the last item works");
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+fn inside(h: &Harness<'_, App>, label: &str, w: f32, ht: f32) -> bool {
+    let b = h.get_by_label(label).accesskit_node().bounding_box().unwrap_or_else(|| panic!("{label} has no bounds"));
+    b.x0 >= -0.5 && b.y0 >= -0.5 && b.x1 <= w as f64 + 0.5 && b.y1 <= ht as f64 + 0.5
+}
+
+#[test]
+fn long_names_keep_everything_in_the_window() {
+    let (st, root) = temp_store();
+    let group = Group { id: store::new_id(), name: "A group with a really very long name for testing layouts".into(), color: 2, created_at: 1 };
+    st.save_groups(std::slice::from_ref(&group)).unwrap();
+    let mut p = add_profile(&st, "A profile whose name is as long as the editor allows it to be, eighty letters");
+    p.group = Some(group.id.clone());
+    st.save_profile(&p).unwrap();
+    for (w, ht) in [(1280.0, 820.0), (720.0, 520.0)] {
+        let mut h = harness_sized(&st, [w, ht]);
+        h.state_mut().group_filter = Some(group.id.clone());
+        h.state_mut().touch();
+        h.run();
+        for label in ["New profile", "More ways to create", "Find anything", "Edit group"] {
+            assert!(inside(&h, label, w, ht), "{label} left the {w}x{ht} window with a long group name");
+        }
+        // A confirmation dialog titled with the long name keeps its buttons in the window.
+        h.state_mut().dialog = Some(crate::views::dialogs::Dialog::ConfirmDelete { ids: vec![p.id.clone()], origin: None });
+        h.run();
+        for label in ["Close", "Delete profile", "Cancel"] {
+            assert!(inside(&h, label, w, ht), "{label} left the {w}x{ht} window in a dialog titled with a long name");
+        }
+        h.state_mut().dialog = None;
+        h.run();
+    }
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+#[test]
+fn settings_rows_leave_room_below_them() {
+    let (st, root) = temp_store();
+    let mut h = harness(&st);
+    h.get_by_role_and_label(Role::Tab, "Settings").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "About").click();
+    h.run();
+    let switch = h.get_by_role_and_label(Role::CheckBox, "Check for new versions").accesskit_node().bounding_box().unwrap();
+    let button = h.get_by_label("Check now").accesskit_node().bounding_box().unwrap();
+    assert!(
+        button.y0 - switch.y1 >= 14.0,
+        "the button under a settings row overlaps it: switch ends at {}, button starts at {}",
+        switch.y1,
+        button.y0
+    );
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+#[test]
+fn delete_counts_only_what_it_deletes() {
+    let (st, root) = temp_store();
+    let a = add_profile(&st, "Stopped one");
+    let b = add_profile(&st, "Running one");
+    let mut h = harness(&st);
+    let mut run = crate::app::Run::starting(0.0);
+    run.state = guise_core::ipc::RunState::Running;
+    h.state_mut().runs.insert(b.id.clone(), run);
+    h.state_mut().dialog = Some(crate::views::dialogs::Dialog::ConfirmDelete { ids: vec![a.id.clone(), b.id.clone()], origin: None });
+    h.run();
+    assert!(h.query_by_label("Delete 1 profile").is_some(), "the button counts only the stopped profile");
     let _ = guise_core::util::remove_dir_all_retry(&root);
 }

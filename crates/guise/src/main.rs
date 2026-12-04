@@ -25,7 +25,10 @@ fn main() {
     let code = match cmd.as_str() {
         "" | "gui" => run_gui(args.data.clone()),
         "supervise" => match args.rest.get(1) {
-            Some(id) => guise_core::supervisor::run(args.data.clone(), id.clone()),
+            Some(id) => {
+                let urls: Vec<String> = args.rest.windows(2).filter(|w| w[0] == "--url").map(|w| w[1].clone()).collect();
+                guise_core::supervisor::run(args.data.clone(), id.clone(), urls)
+            }
             None => 1,
         },
         "--version" | "-V" | "version" => {

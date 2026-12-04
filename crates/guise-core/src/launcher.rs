@@ -15,11 +15,14 @@ pub fn self_exe() -> std::path::PathBuf {
     std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("guise"))
 }
 
-/// Start `exe supervise --data-dir <data> <id>` detached from the caller, so the profile keeps
-/// running when the manager or the terminal closes.
-pub fn spawn_supervisor(exe: &Path, data: &DataDir, id: &str) -> io::Result<Child> {
+/// Start `exe supervise --data-dir <data> <id> [--url <url>]…` detached from the caller, so the
+/// profile keeps running when the manager or the terminal closes. `urls` open once it is up.
+pub fn spawn_supervisor(exe: &Path, data: &DataDir, id: &str, urls: &[String]) -> io::Result<Child> {
     let mut cmd = Command::new(exe);
     cmd.arg("supervise").arg("--data-dir").arg(data.root()).arg(id);
+    for u in urls {
+        cmd.arg("--url").arg(u);
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {
