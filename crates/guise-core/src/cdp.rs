@@ -100,6 +100,14 @@ impl Cdp {
         rx.await.map_err(|_| CdpError("browser connection closed".into()))?
     }
 
+    /// Send a command now and collect its result later. The command is written immediately, so
+    /// several can be in flight on one session at once, in the order they were made.
+    pub fn request(&self, method: &'static str, params: Value, session: Option<&str>) -> oneshot::Receiver<Result<Value, CdpError>> {
+        let (tx, rx) = oneshot::channel();
+        self.encode(method, params, session, Waiter::Reply(tx));
+        rx
+    }
+
     /// Send a command without waiting. Commands on one session run in the order they were sent,
     /// so a later command always sees the effect of earlier ones.
     pub fn send(&self, method: &'static str, params: Value, session: Option<&str>) {

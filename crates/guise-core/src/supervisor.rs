@@ -788,12 +788,13 @@ impl Targets {
                 for u in &also_open {
                     self.open(u);
                 }
-                // A tab brought back from the last session is paused before it has a renderer,
-                // and the renderer's domains (Page, Emulation) only answer once it runs: waiting
-                // for them would never end. Its commands are queued and handled in order when its
-                // renderer starts, before its first document, so they are sent in one go. Every
-                // other target has a live renderer and is held until its setup is confirmed: a
-                // tab about to load a page in a new renderer must have its script registered first.
+                // Every command is written at once, in order, and a session handles its commands
+                // in that order. A target is resumed only once its renderer has applied all of
+                // them: a page about to load in a new renderer inherits only what the current one
+                // has already applied. The exception is a tab brought back from the last session:
+                // it is paused before it has a renderer, and a renderer only answers once it runs,
+                // so it isn't waited for; its renderer receives the commands before its first
+                // document. A timeout only shortens the wait: nothing is ever left unsent.
                 let restored = self.restoring
                     && top_level
                     && waiting
@@ -801,51 +802,46 @@ impl Targets {
                     && self.launched.elapsed() < Duration::from_secs(30);
                 tokio::spawn(async move {
                     let s = Some(session.as_str());
-                    let page_script = json!({ "source": setup.page_script, "runImmediately": waiting });
+                    let mut replies = Vec::with_capacity(8);
+                    // Page events are needed for new-document scripts to run on later navigations.
+                    replies.push(cdp.request("Page.enable", json!({}), s));
+                    // A paused target may already have its first document: run the script in it
+                    // right away (its own scripts are still on hold) and in every later one.
+                    replies.push(cdp.request(
+                        "Page.addScriptToEvaluateOnNewDocument",
+                        json!({ "source": setup.page_script, "runImmediately": waiting }),
+                        s,
+                    ));
+                    if let Some(ua) = &setup.ua {
+                        replies.push(cdp.request("Emulation.setUserAgentOverride", ua.params(), s));
+                    }
+                    if let Some(tz) = &setup.timezone_override {
+                        replies.push(cdp.request("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }), s));
+                    }
+                    if let Some(locale) = &setup.locale_override {
+                        replies.push(cdp.request("Emulation.setLocaleOverride", json!({ "locale": locale }), s));
+                    }
+                    if let Some((lat, lon, acc)) = setup.geolocation {
+                        replies.push(cdp.request(
+                            "Emulation.setGeolocationOverride",
+                            json!({ "latitude": lat, "longitude": lon, "accuracy": acc }),
+                            s,
+                        ));
+                    }
+                    replies.push(cdp.request(
+                        "Target.setAutoAttach",
+                        json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
+                        s,
+                    ));
                     if restored {
-                        cdp.send("Page.enable", json!({}), s);
-                        cdp.send("Page.addScriptToEvaluateOnNewDocument", page_script, s);
-                        if let Some(ua) = &setup.ua {
-                            cdp.send("Emulation.setUserAgentOverride", ua.params(), s);
-                        }
-                        if let Some(tz) = &setup.timezone_override {
-                            cdp.send("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }), s);
-                        }
-                        if let Some(locale) = &setup.locale_override {
-                            cdp.send("Emulation.setLocaleOverride", json!({ "locale": locale }), s);
-                        }
-                        if let Some((lat, lon, acc)) = setup.geolocation {
-                            cdp.send("Emulation.setGeolocationOverride", json!({ "latitude": lat, "longitude": lon, "accuracy": acc }), s);
-                        }
-                        cdp.send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), s);
+                        drop(replies);
                     } else {
-                        // Every override the renderer keeps is confirmed: a page about to load in
-                        // a new renderer inherits only what the current one has already applied.
-                        let confirm = async {
-                            // Page events are needed for new-document scripts to run on later navigations.
-                            let _ = cdp.call("Page.enable", json!({}), s).await;
-                            // A paused target already has its first document: run the script in it
-                            // right away (its own scripts are still on hold) and in every later one.
-                            let _ = cdp.call("Page.addScriptToEvaluateOnNewDocument", page_script, s).await;
-                            if let Some(ua) = &setup.ua {
-                                let _ = cdp.call("Emulation.setUserAgentOverride", ua.params(), s).await;
+                        let all = async {
+                            for r in replies {
+                                let _ = r.await;
                             }
-                            if let Some(tz) = &setup.timezone_override {
-                                let _ = cdp.call("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }), s).await;
-                            }
-                            if let Some(locale) = &setup.locale_override {
-                                let _ = cdp.call("Emulation.setLocaleOverride", json!({ "locale": locale }), s).await;
-                            }
-                            if let Some((lat, lon, acc)) = setup.geolocation {
-                                let _ = cdp
-                                    .call("Emulation.setGeolocationOverride", json!({ "latitude": lat, "longitude": lon, "accuracy": acc }), s)
-                                    .await;
-                            }
-                            let _ = cdp
-                                .call("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), s)
-                                .await;
                         };
-                        if tokio::time::timeout(Duration::from_secs(5), confirm).await.is_err() {
+                        if tokio::time::timeout(Duration::from_secs(10), all).await.is_err() {
                             log_warn!("a {kind} did not confirm its setup in time; letting it continue");
                         }
                     }
@@ -869,12 +865,24 @@ impl Targets {
                     let s = Some(session.as_str());
                     if web {
                         // Workers can start workers of their own: hold those too.
-                        cdp.send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), s);
-                        let _ = cdp.call("Runtime.evaluate", json!({ "expression": setup.worker_script, "silent": true }), s).await;
+                        let mut replies = vec![cdp.request(
+                            "Target.setAutoAttach",
+                            json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
+                            s,
+                        )];
+                        replies.push(cdp.request("Runtime.evaluate", json!({ "expression": setup.worker_script, "silent": true }), s));
                         if let Some(ua) = &setup.ua
                             && kind != "worker"
                         {
-                            let _ = cdp.call("Network.setUserAgentOverride", ua.params(), s).await;
+                            replies.push(cdp.request("Network.setUserAgentOverride", ua.params(), s));
+                        }
+                        let all = async {
+                            for r in replies {
+                                let _ = r.await;
+                            }
+                        };
+                        if tokio::time::timeout(Duration::from_secs(10), all).await.is_err() {
+                            log_warn!("a {kind} did not confirm its setup in time; letting it continue");
                         }
                     }
                     cdp.send("Runtime.runIfWaitingForDebugger", json!({}), s);

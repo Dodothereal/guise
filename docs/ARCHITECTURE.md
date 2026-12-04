@@ -59,15 +59,17 @@ says otherwise.
 6. It starts the browser with `--remote-debugging-pipe` and **no URL**, and immediately sends
    `Target.setAutoAttach` with `waitForDebuggerOnStart`. From then on every new page, frame and
    worker is held before its first script runs.
-7. For each new target it enables the Page domain, registers the identity script
-   (`runImmediately` for documents that already exist but are still held), applies overrides (user
-   agent and client hints when another OS is claimed; time zone on Windows; locale; geolocation),
-   and only lets it run once the browser has confirmed the script: a tab about to load a page in a
-   new renderer must have it registered first. Tabs brought back from the last session are the
-   exception. They are held before they have a renderer, and a renderer's domains only answer once
-   it runs, so waiting would never end. Their commands are sent in one go instead; a session handles
-   its commands in order, and the renderer receives them before its first document. Workers get the
-   script through `Runtime.evaluate` while held, and hold their own nested workers the same way.
+7. For each new target it writes, in one go and in order, the commands that enable the Page
+   domain, register the identity script (`runImmediately` for documents that already exist but are
+   still held), apply overrides (user agent and client hints when another OS is claimed; time zone
+   on Windows; locale; geolocation) and hold the target's own frames and workers. It lets the
+   target run only once the renderer has confirmed all of them, since a tab about to load a page in
+   a new renderer inherits only what the current one has applied. That takes one round trip. Tabs
+   brought back from the last session are the exception: they are held before they have a
+   renderer, and a renderer only answers once it runs, so they are resumed right away; a session
+   handles its commands in order, and the renderer receives them before its first document. A
+   timeout only ever shortens the wait; no command is left unsent. Workers get the script through
+   `Runtime.evaluate` while held, and hold their own nested workers the same way.
 8. Start-up pages are opened blank and navigated after their identity is in place. Restored
    sessions come back through `--restore-last-session`, whose tabs are created after auto-attach.
 9. Time zone is set through the `TZ` environment variable on macOS and Linux, which covers every
