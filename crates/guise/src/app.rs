@@ -97,6 +97,8 @@ pub struct App {
     pub saved_at: f64,
     pub focus_search: bool,
     pub launch_queue: VecDeque<String>,
+    /// Pages to open in profiles once they are running.
+    pub pending_urls: HashMap<String, Vec<String>>,
     pub list_cache: Option<(u64, Vec<usize>)>,
     pub list_gen: u64,
     pub now: f64,
@@ -176,6 +178,7 @@ impl App {
             saved_at: -10.0,
             focus_search: false,
             launch_queue: VecDeque::new(),
+            pending_urls: HashMap::new(),
             list_cache: None,
             list_gen: 0,
             now: 0.0,
@@ -397,6 +400,27 @@ impl App {
         self.bg.send(Cmd::Focus { id: id.to_string(), browser_pid: pid });
     }
 
+    /// Open `url` in each profile, starting the ones that aren't running.
+    pub fn open_url_in(&mut self, ids: &[String], url: &str) {
+        let url = guise_core::supervisor::normalize_url(url);
+        if url.is_empty() {
+            return;
+        }
+        let mut to_launch = Vec::new();
+        for id in ids {
+            match self.runs.get(id).map(|r| r.state) {
+                Some(RunState::Running) => self.bg.send(Cmd::OpenUrl { id: id.clone(), url: url.clone() }),
+                _ => {
+                    self.pending_urls.entry(id.clone()).or_default().push(url.clone());
+                    if !self.is_live(id) {
+                        to_launch.push(id.clone());
+                    }
+                }
+            }
+        }
+        self.launch_many(to_launch);
+    }
+
     pub fn check_proxy(&mut self, key: u64, config: Option<ProxyConfig>) {
         self.checks.insert(key, Check::Running);
         self.bg.send(Cmd::CheckProxy { key, config, provider: self.settings.geo_provider });
@@ -505,6 +529,16 @@ impl App {
                         self.toast(ctx, Tone::Danger, format!("{name} stopped"), e);
                     }
                     self.stats.insert(id.clone(), supervisor::read_stats(&self.store.dir, &id));
+                }
+                if state == RunState::Running
+                    && let Some(urls) = self.pending_urls.remove(&id)
+                {
+                    for url in urls {
+                        self.bg.send(Cmd::OpenUrl { id: id.clone(), url });
+                    }
+                }
+                if state == RunState::Exited {
+                    self.pending_urls.remove(&id);
                 }
                 if state == RunState::Running && was == RunState::Starting && self.settings.minimize_on_launch {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));

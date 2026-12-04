@@ -180,8 +180,14 @@ fn identity_end_to_end() {
     assert_eq!(ra["canvas"], ra["canvas_again"]);
     assert_eq!(ra["flat_fill_exact"], true);
     assert_eq!(ra["canvas_unchanged"], true);
-    // The two profiles measure differently.
+    // The two profiles measure differently. (Machines without a GPU, like CI runners, have no WebGL.)
+    let unavailable = |v: &Value| v.as_str().is_some_and(|s| s.starts_with("ERR"));
     for key in ["canvas", "canvas_pixels", "webgl_pixels", "audio", "rect", "measure_text"] {
+        if unavailable(&ra[key]) && unavailable(&rb[key]) && key.starts_with("webgl") {
+            eprintln!("{key}: not available on this machine, skipped");
+            continue;
+        }
+        assert!(!unavailable(&ra[key]), "{key} failed: {}", ra[key]);
         assert_ne!(ra[key], rb[key], "{key} should differ between profiles");
     }
 
@@ -192,5 +198,7 @@ fn identity_end_to_end() {
     for key in ["canvas", "canvas_pixels", "webgl_pixels", "audio", "gpu", "rect", "measure_text", "hw"] {
         assert_eq!(ra[key], ra2[key], "{key} should be stable across restarts");
     }
+    // Profile B kept this computer's settings.
+    assert_ne!(s(&rb, "tz"), "America/Sao_Paulo");
     let _ = guise_core::util::remove_dir_all_retry(&root);
 }

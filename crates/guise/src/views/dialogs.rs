@@ -24,6 +24,7 @@ pub enum Dialog {
     Group(GroupDialog),
     Assign(AssignDialog),
     Clone(CloneDialog),
+    OpenPage { ids: Vec<String>, url: String },
 }
 
 impl Dialog {
@@ -384,6 +385,32 @@ pub fn show(app: &mut App, ctx: &Context) {
         }
         Dialog::Assign(a) => {
             open = overlay::dialog(ctx, id, open, None, "Assign proxies", 480.0, |ui| assign(app, ui, a, &mut done));
+        }
+        Dialog::OpenPage { ids, url } => {
+            let n = ids.len();
+            let ids2 = ids.clone();
+            let title = if n == 1 { "Open a page".to_string() } else { format!("Open a page in {n} profiles") };
+            open = overlay::dialog(ctx, id, open, None, &title, 480.0, |ui| {
+                body_text(
+                    ui,
+                    "Opens the page in a new tab of each profile, starting the ones that aren't running. Handy for installing the same extension from the Chrome Web Store everywhere.",
+                );
+                ui.add_space(space::S3);
+                let out = Field::new(url).label("Page").hint("https://chromewebstore.google.com/detail/…").id(Id::unique("open-page-url")).show(ui);
+                if url.is_empty() && !out.response.has_focus() && ui.ctx().memory(|m| m.focused().is_none()) {
+                    out.response.request_focus();
+                }
+                let go = out.submitted;
+                footer(ui, |ui| {
+                    if (ui.add(Button::primary("Open").enabled(!url.trim().is_empty())).clicked() || go) && !url.trim().is_empty() {
+                        app.open_url_in(&ids2, url);
+                        done = true;
+                    }
+                    if ui.add(Button::new("Cancel")).clicked() {
+                        done = true;
+                    }
+                });
+            });
         }
         Dialog::Clone(c) => {
             let origin = c.origin;

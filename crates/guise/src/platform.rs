@@ -24,10 +24,11 @@ pub fn activate_process(pid: u32) {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
         };
+        use windows_sys::core::BOOL;
         unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let target = lparam as u32;
             let mut pid = 0u32;

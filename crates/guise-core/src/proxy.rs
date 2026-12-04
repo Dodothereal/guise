@@ -450,8 +450,11 @@ pub async fn start_bridge(upstream: ProxyConfig) -> io::Result<Bridge> {
             tokio::spawn(async move {
                 st.connections.fetch_add(1, Ordering::Relaxed);
                 if let Err(e) = serve_client(client, &up, &st).await {
-                    st.failures.fetch_add(1, Ordering::Relaxed);
-                    crate::log_warn!("bridge: {e}");
+                    // Browsers open speculative connections and close them unused: not a failure.
+                    if e.kind() != std::io::ErrorKind::UnexpectedEof {
+                        st.failures.fetch_add(1, Ordering::Relaxed);
+                        crate::log_warn!("bridge: {e}");
+                    }
                 }
             });
         }

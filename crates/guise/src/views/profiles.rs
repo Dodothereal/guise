@@ -355,6 +355,9 @@ fn bulk_bar(app: &mut App, ui: &mut Ui) {
             if ui.add(Button::new("Assign proxies").icon("globe").small()).clicked() {
                 app.dialog = Some(Dialog::assign_proxies(ids.clone()));
             }
+            if ui.add(Button::new("Open a page").icon("external").small()).clicked() {
+                app.dialog = Some(Dialog::OpenPage { ids: ids.clone(), url: String::new() });
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let del = ui.add(Button::danger("Delete").icon("trash").small());
                 if del.clicked() {
@@ -824,6 +827,9 @@ fn row_menu(app: &mut App, ui: &mut Ui, profile: &Profile) {
         } else if !live && menu_row(ui, Some("play"), "Launch", None, None, false, Tone::Neutral).clicked() {
             act = Some("launch");
         }
+        if menu_row(ui, Some("external"), "Open a page…", None, None, false, Tone::Neutral).clicked() {
+            act = Some("open-page");
+        }
         if menu_row(ui, Some("edit"), "Edit", None, None, false, Tone::Neutral).clicked() {
             act = Some("edit");
         }
@@ -868,6 +874,7 @@ fn row_menu(app: &mut App, ui: &mut Ui, profile: &Profile) {
             "stop" => app.stop(&pid),
             "launch" => app.launch(&pid),
             "edit" => app.open_editor(&pid, Some(anchor)),
+            "open-page" => app.dialog = Some(Dialog::OpenPage { ids: vec![pid.clone()], url: String::new() }),
             "clone" => app.dialog = Some(Dialog::Clone(CloneDialog::new(profile, Some(anchor)))),
             "pin" => {
                 let mut np = profile.clone();

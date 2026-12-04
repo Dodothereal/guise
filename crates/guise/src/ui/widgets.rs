@@ -429,6 +429,8 @@ impl<'a> Field<'a> {
                 let revealed = ui.ctx().data(|d| d.get_temp::<bool>(reveal_id).unwrap_or(false));
                 let inner = Rect::from_min_max(pos2(outer.left() + pad_l, outer.top()), pos2(outer.right() - space::S3 - reveal_w, outer.bottom()));
                 let invalid = self.error.is_some();
+                // The background goes under the text: reserve its place before the text is drawn.
+                let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let mut edit_ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::LEFT)));
                 let mut te = if rows > 1 {
                     egui::TextEdit::multiline(self.text).desired_rows(rows)
@@ -457,8 +459,16 @@ impl<'a> Field<'a> {
                 let hover = eased(ui.ctx(), id_base.with("hov"), res.hovered(), ease::ENTER, duration::D2);
                 let painter = ui.painter();
                 let fill = mix(p.field, p.field_hi, hover * 0.6);
-                painter.rect(outer, cr(radius::R2), fill, Stroke::new(1.0, if invalid { fade(p.danger, 0.7) } else { p.line }), StrokeKind::Inside);
-                // Repaint the text edit above the fill.
+                painter.set(
+                    bg_slot,
+                    egui::epaint::RectShape::new(
+                        outer,
+                        cr(radius::R2),
+                        fill,
+                        Stroke::new(1.0, if invalid { fade(p.danger, 0.7) } else { p.line }),
+                        StrokeKind::Inside,
+                    ),
+                );
                 if let Some(icon) = self.icon {
                     icons::paint(
                         painter,

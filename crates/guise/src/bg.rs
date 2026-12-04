@@ -16,6 +16,7 @@ pub enum Cmd {
     Launch { id: String },
     Stop { id: String },
     Focus { id: String, browser_pid: Option<u32> },
+    OpenUrl { id: String, url: String },
     Watch { id: String },
     CheckProxy { key: u64, config: Option<ProxyConfig>, provider: GeoProvider },
     CheckUpdate,
@@ -95,6 +96,8 @@ async fn run(data: DataDir, ctx: egui::Context, mut rx: tmpsc::UnboundedReceiver
     let out = Out { tx: etx, ctx };
     let exe: PathBuf = guise_core::launcher::self_exe();
     let watching = std::sync::Arc::new(std::sync::Mutex::new(HashSet::<String>::new()));
+    // "Check all" on hundreds of proxies must not open hundreds of connections at once.
+    let check_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(12));
 
     if let Some(mut listener) = listener {
         let out = out.clone();
@@ -129,8 +132,10 @@ async fn run(data: DataDir, ctx: egui::Context, mut rx: tmpsc::UnboundedReceiver
                 let out = out.clone();
                 let watching = watching.clone();
                 tokio::spawn(async move {
-                    if let Ok(conn) = ipc::connect(&ipc::supervisor_endpoint(&data, &id)).await {
-                        watch(id, conn, out, watching).await;
+                    match ipc::connect(&ipc::supervisor_endpoint(&data, &id)).await {
+                        Ok(conn) => watch(id, conn, out, watching).await,
+                        // It stopped in the meantime.
+                        Err(_) => out.send(Event::Gone { id }),
                     }
                 });
             }
@@ -152,9 +157,17 @@ async fn run(data: DataDir, ctx: egui::Context, mut rx: tmpsc::UnboundedReceiver
                     }
                 });
             }
+            Cmd::OpenUrl { id, url } => {
+                let data = data.clone();
+                tokio::spawn(async move {
+                    let _ = ipc::request(&data, &id, &SupCommand::OpenUrl { url }).await;
+                });
+            }
             Cmd::CheckProxy { key, config, provider } => {
                 let out = out.clone();
+                let slots = check_slots.clone();
                 tokio::spawn(async move {
+                    let _slot = slots.acquire_owned().await;
                     let result = net::lookup_geo(config.as_ref(), provider, Duration::from_secs(12)).await;
                     out.send(Event::ProxyChecked { key, result });
                 });

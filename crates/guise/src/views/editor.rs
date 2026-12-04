@@ -66,10 +66,47 @@ pub struct Editor {
     win_h: String,
     errors: HashMap<&'static str, String>,
     check_key: u64,
+    initial: String,
+    confirm_discard: bool,
 }
 
 impl Editor {
-    pub fn new(p: Profile, is_new: bool, _origin: Option<Rect>, app: &App) -> Self {
+    pub fn new(p: Profile, is_new: bool, origin: Option<Rect>, app: &App) -> Self {
+        let mut ed = Self::build(p, is_new, origin, app);
+        ed.initial = ed.snapshot();
+        ed
+    }
+
+    /// Everything the user can change, to tell whether closing would lose edits.
+    fn snapshot(&self) -> String {
+        format!(
+            "{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}x{}",
+            serde_json::to_string(&self.draft).unwrap_or_default(),
+            self.proxy_mode as u8,
+            self.saved_proxy,
+            self.host,
+            self.port,
+            self.user,
+            self.pass,
+            self.kind,
+            self.start as u8,
+            self.urls,
+            self.args,
+            self.tag_input,
+            self.languages,
+            self.timezone,
+            self.lat,
+            self.lon,
+            self.acc,
+            self.vendor,
+            self.renderer,
+            self.screen,
+            self.win_w,
+            self.win_h,
+        )
+    }
+
+    fn build(p: Profile, is_new: bool, _origin: Option<Rect>, app: &App) -> Self {
         let (proxy_mode, saved_proxy, custom) = match &p.proxy {
             ProxySetting::Direct => (ProxyMode::Direct, app.proxies.first().map(|s| s.id.clone()).unwrap_or_default(), ProxyConfig::default()),
             ProxySetting::Saved { id } => (ProxyMode::Saved, id.clone(), ProxyConfig::default()),
@@ -128,6 +165,8 @@ impl Editor {
             win_h,
             errors: HashMap::new(),
             check_key: fastrand::u64(..),
+            initial: String::new(),
+            confirm_discard: false,
             draft: p,
             is_new,
             open: true,
@@ -269,7 +308,12 @@ pub fn show(app: &mut App, ctx: &Context) {
         body(app, ui, &mut ed, keep, &mut save, &mut save_launch, &mut delete);
     });
     if !keep && ed.open {
-        ed.open = false;
+        // Closing would lose edits: ask first.
+        if ed.confirm_discard || ed.snapshot() == ed.initial {
+            ed.open = false;
+        } else {
+            ed.confirm_discard = true;
+        }
     }
     if save || save_launch {
         match ed.commit(app) {
@@ -372,7 +416,18 @@ fn body(app: &mut App, ui: &mut Ui, ed: &mut Editor, keep: &mut bool, save: &mut
     let footer = Rect::from_min_max(pos2(rect.left(), rect.bottom() - footer_h), rect.max);
     ui.painter().hline(footer.x_range(), footer.top(), Stroke::new(1.0, p.line));
     let mut f_ui = ui.new_child(egui::UiBuilder::new().max_rect(footer.shrink2(vec2(pad, 16.0))).layout(Layout::right_to_left(Align::Center)));
-    if ed.is_new {
+    if ed.confirm_discard {
+        if f_ui.add(Button::new("Discard changes").kind(w::Kind::DangerSolid)).clicked() {
+            ed.confirm_discard = false;
+            ed.open = false;
+        }
+        if f_ui.add(Button::new("Keep editing")).clicked() {
+            ed.confirm_discard = false;
+        }
+        f_ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            w::label(ui, "You have unsaved changes.", theme::medium(font_size::MD), p.text);
+        });
+    } else if ed.is_new {
         if f_ui.add(Button::primary("Create profile")).clicked() {
             *save = true;
         }
@@ -387,7 +442,7 @@ fn body(app: &mut App, ui: &mut Ui, ed: &mut Editor, keep: &mut bool, save: &mut
             *keep = false;
         }
     }
-    if !ed.is_new {
+    if !ed.is_new && !ed.confirm_discard {
         f_ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             if ui
                 .add(Button::ghost("Delete").icon("trash").enabled(!running))
