@@ -148,6 +148,52 @@
     const back = b.getChannelData(0);
     return back.every((v, i) => v === data[i]);
   });
+  // Other routes to the same pixels and samples.
+  const frameBytes = async (source) => {
+    const f = new VideoFrame(source, { timestamp: 0 });
+    try {
+      const buf = new Uint8Array(f.allocationSize({ format: 'RGBA' }));
+      await f.copyTo(buf, { format: 'RGBA' });
+      return buf;
+    } finally { f.close(); }
+  };
+  await safe('videoframe', async () => {
+    if (typeof VideoFrame !== 'function') return 'n/a';
+    const [c] = drawCanvas();
+    return sha(await frameBytes(c));
+  });
+  await safe('videoframe_matches_canvas', async () => {
+    if (typeof VideoFrame !== 'function') return 'n/a';
+    const [c, x] = drawCanvas();
+    x.getImageData(0, 0, 1, 1);
+    const img = x.getImageData(0, 0, c.width, c.height).data;
+    const buf = await frameBytes(c);
+    let diff = 0; for (let i = 0; i < img.length; i += 4) if (img[i + 3] === 255 && (img[i] !== buf[i] || img[i + 1] !== buf[i + 1] || img[i + 2] !== buf[i + 2])) diff++;
+    return diff === 0 ? true : diff + ' opaque pixels differ';
+  });
+  await safe('pbo_matches_readpixels', () => {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+    const gl = c.getContext('webgl2', { preserveDrawingBuffer: true }); if (!gl) return 'n/a';
+    gl.clearColor(0.2, 0.4, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST); gl.scissor(10, 10, 20, 30); gl.clearColor(0.9, 0.1, 0.3, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    const direct = new Uint8Array(64 * 64 * 4); gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, direct);
+    const pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, 64 * 64 * 4, gl.STREAM_READ);
+    gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    const via = new Uint8Array(64 * 64 * 4); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, via);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    return direct.every((v, i) => v === via[i]);
+  });
+  await safe('audioworklet', async () => {
+    const ctx = new OfflineAudioContext(1, 5000, 44100);
+    if (!ctx.audioWorklet) return 'n/a';
+    const src = "registerProcessor('tap', class extends AudioWorkletProcessor { constructor() { super(); this.sum = 0; this.sent = false; } process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) { for (let i = 0; i < ch.length; i++) if (currentFrame + i >= 4500) this.sum += Math.abs(ch[i]); if (!this.sent && currentFrame + ch.length >= 5000) { this.sent = true; this.port.postMessage(this.sum); } } return true; } });";
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    const osc = ctx.createOscillator(); osc.type = 'triangle'; osc.frequency.value = 1000;
+    const comp = ctx.createDynamicsCompressor(); const tap = new AudioWorkletNode(ctx, 'tap');
+    const got = new Promise((res) => { tap.port.onmessage = (e) => res(String(e.data)); setTimeout(() => res('timeout'), 4000); });
+    osc.connect(comp); comp.connect(tap); tap.connect(ctx.destination); osc.start(0);
+    await ctx.startRendering();
+    return await got;
+  });
   document.getElementById('status').textContent = 'done';
   await fetch('/report?p=' + encodeURIComponent(tag), { method: 'POST', body: JSON.stringify(r) });
 })();

@@ -42,9 +42,10 @@ again tomorrow: the tabs, logins and extensions are all still there, like a norm
 - **Built for many profiles.** Groups, tags, search, sorting, bulk create (with proxy lists spread
   across profiles), bulk start with a concurrency limit, bulk proxy assignment, a command palette
   (`⌘K`/`Ctrl+K`) and a virtualised table that stays smooth with thousands of profiles.
-- **Fast and light.** A native Rust app: about 0.2 s from launch to first frame, around 50 MB of
-  memory, and 0 % CPU while idle. Each running profile adds a ~4 MB supervisor process next to its
-  browser. Close the manager any time; your profiles keep running.
+- **Fast and light.** A native Rust app: about 0.13 s from launch to first frame (0.22 s with
+  3,000 profiles), about 50 MB of memory, and no CPU at all while idle. Each running profile adds a
+  ~3 MB supervisor process next to its browser, and a profile is ready about half a second after
+  you click Launch. Close the manager any time; your profiles keep running.
 - **Yours to shape.** Dark and light themes (or follow the system), seven accent colours, two
   densities, interface scale from 80 % to 160 %, reduced motion, choice of columns, table or cards,
   defaults for new profiles, per-profile browser, window size and command-line switches.
@@ -129,6 +130,25 @@ different devices. In plain terms:
   computer", is the strongest disguise.
 
 The details are in [docs/FINGERPRINTING.md](docs/FINGERPRINTING.md).
+
+## Performance
+
+Measured on an Apple M2 Mac (16 GB) with Chrome 158 and the release build:
+
+| | 14 profiles | 3,000 profiles |
+| --- | --- | --- |
+| Launch to first frame | 128–143 ms | 207–244 ms |
+| Manager memory (physical footprint) | 49 MB | 53 MB |
+| Manager CPU while idle (8 s) | 0.00–0.01 s | 0.00 s |
+
+| Starting profiles | |
+| --- | --- |
+| Click to browser ready | ~0.5 s (~1.2 s the first time on a new data folder) |
+| Eight profiles at once | all running after 1.9 s |
+| Supervisor per running profile | ~3 MB physical footprint (8 MB resident) |
+
+First frame: `GUISE_TIMING=1 guise` prints it (it is also in the log). Memory: `footprint -p <pid>`.
+Idle CPU: the change in `ps -o time=` over eight seconds with the window open.
 
 ## How it works
 

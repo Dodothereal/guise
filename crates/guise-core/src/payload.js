@@ -67,6 +67,12 @@ const taLength = getterOf(_getPrototypeOf(_Uint8Array.prototype), 'length');
 const taTag = getterOf(_getPrototypeOf(_Uint8Array.prototype), Symbol.toStringTag);
 const lengthOf = (ta) => read(taLength, ta) | 0;
 const isBytes = (ta) => read(taTag, ta) === 'Uint8ClampedArray';
+const _construct = Reflect.construct;
+const ELEMENT_SIZE = _create(null);
+ELEMENT_SIZE.Int8Array = 1; ELEMENT_SIZE.Uint8Array = 1; ELEMENT_SIZE.Uint8ClampedArray = 1;
+ELEMENT_SIZE.Int16Array = 2; ELEMENT_SIZE.Uint16Array = 2; ELEMENT_SIZE.Float16Array = 2;
+ELEMENT_SIZE.Int32Array = 4; ELEMENT_SIZE.Uint32Array = 4; ELEMENT_SIZE.Float32Array = 4;
+ELEMENT_SIZE.Float64Array = 8; ELEMENT_SIZE.BigInt64Array = 8; ELEMENT_SIZE.BigUint64Array = 8;
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -488,6 +494,57 @@ if (cfg.canvas) {
         return _apply(orig, canvas, args);
       });
     }
+
+    // A VideoFrame made from a canvas or a bitmap is made from a noised copy, so its pixels are
+    // the same as reading the canvas.
+    const VF = G.VideoFrame;
+    const _Offscreen = G.OffscreenCanvas;
+    if (typeof VF === 'function' && typeof _Offscreen === 'function' && O2D) {
+      const IBP = G.ImageBitmap && G.ImageBitmap.prototype;
+      const bitmapW = getterOf(IBP, 'width'), bitmapH = getterOf(IBP, 'height');
+      const offGetContext = OCP.getContext;
+      const drawO = O2D.drawImage;
+      const noisedCopy = (src) => {
+        let w = 0, h = 0, skip = null;
+        if (brand(canvasW.h, src)) { w = read(canvasW.h, src) | 0; h = read(canvasH.h, src) | 0; skip = skipFor(src, w, h); }
+        else if (brand(canvasW.o, src)) { w = read(canvasW.o, src) | 0; h = read(canvasH.o, src) | 0; skip = skipFor(src, w, h); }
+        else if (brand(bitmapW, src)) { w = read(bitmapW, src) | 0; h = read(bitmapH, src) | 0; }
+        else return null;
+        if (!w || !h || w * h > MAX_PIXELS || !getImage.o || !putImage.o) return null;
+        const tmp = new _Offscreen(w, h);
+        const tctx = _apply(offGetContext, tmp, ['2d']);
+        if (!tctx) return null;
+        _apply(drawO, tctx, [src, 0, 0]);
+        const img = _apply(getImage.o, tctx, [0, 0, w, h]);
+        const data = read(imgData, img);
+        if (!isBytes(data)) return null;
+        if (noisePixels(new _Uint32Array(data.buffer, data.byteOffset, w * h), 0, 0, w, data, 0, 0, w, h, w, h, skip, false)) {
+          _apply(putImage.o, tctx, [img, 0, 0]);
+        }
+        return tmp;
+      };
+      const Wrapped = function VideoFrame(...args) {
+        if (new.target === undefined) {
+          try { return _apply(VF, this, args); } catch (e) { throw cleanStack(e); }
+        }
+        try {
+          if (args.length > 0) {
+            const copy = noisedCopy(args[0]);
+            if (copy !== null) args[0] = copy;
+          }
+        } catch (_) { /* ignore */ }
+        try { return _construct(VF, args, new.target); } catch (e) { throw cleanStack(e); }
+      };
+      const own = _getOwnPropertyDescriptor(G, 'VideoFrame');
+      const ctor = _getOwnPropertyDescriptor(VF.prototype, 'constructor');
+      if (own && ctor) {
+        _defineProperty(Wrapped, 'length', { value: VF.length });
+        _defineProperty(Wrapped, 'prototype', { value: VF.prototype, writable: false, enumerable: false, configurable: false });
+        _defineProperty(VF.prototype, 'constructor', { value: Wrapped, writable: ctor.writable, enumerable: ctor.enumerable, configurable: ctor.configurable });
+        remember(Wrapped, 'function VideoFrame() { [native code] }');
+        _defineProperty(G, 'VideoFrame', { value: Wrapped, writable: own.writable, enumerable: own.enumerable, configurable: own.configurable });
+      }
+    }
   } catch (_) { /* ignore */ }
 }
 
@@ -519,10 +576,43 @@ try {
       const taBuffer = getterOf(taProto, 'buffer');
       const taOffset = getterOf(taProto, 'byteOffset');
       const taBytes = getterOf(taProto, 'byteLength');
+      const bindBuffer = proto.bindBuffer;
+      const packed = new _WeakMap(); // pixel buffer -> newest read into it (a short linked list)
       patchMethod(proto, 'readPixels', (orig, gl, args) => {
         const result = _apply(orig, gl, args);
         try {
           const dst = args[6];
+          // Into a pixel buffer (WebGL 2): remember what the read put there, and its noised form,
+          // for when the page reads the buffer back.
+          if (isGl2 && typeof dst === 'number' && args[4] === 0x1908 && args[5] === 0x1401 && args[2] > 0 && args[3] > 0 &&
+              !(_apply(getParameter, gl, [0x0d02]) || _apply(getParameter, gl, [0x0d03]) || _apply(getParameter, gl, [0x0d04]))) {
+            const buf = _apply(getParameter, gl, [0x88ed]);
+            const cw = read(bufW, gl) | 0, ch = read(bufH, gl) | 0;
+            const r = rectOf(args);
+            if (buf && cw && ch && cw * ch <= MAX_PIXELS) {
+              const sx = _max(r.x - 1, 0), sy = _max(r.y - 1, 0);
+              const sw = _min(r.x + r.w + 1, cw) - sx, sh = _min(r.y + r.h + 1, ch) - sy;
+              if (sw > 0 && sh > 0) {
+                const around = new _Uint8Array(sw * sh * 4);
+                const real = new _Uint8Array(r.w * r.h * 4);
+                _apply(bindBuffer, gl, [0x88eb, null]);
+                _apply(orig, gl, [sx, sy, sw, sh, 0x1908, 0x1401, around]);
+                _apply(orig, gl, [r.x, r.y, r.w, r.h, 0x1908, 0x1401, real]);
+                _apply(bindBuffer, gl, [0x88eb, buf]);
+                const noised = new _Uint8Array(real);
+                noisePixels(new _Uint32Array(around.buffer), sx, sy, sw, noised, r.x, r.y, r.w, r.h, cw, ch, null, true);
+                const rec = { offset: dst, real, noised, next: null };
+                let tail = rec, kept = 1;
+                for (let q = wmGet(packed, buf) || null; q !== null && kept < 4; q = q.next) {
+                  const copy = { offset: q.offset, real: q.real, noised: q.noised, next: null };
+                  tail.next = copy;
+                  tail = copy;
+                  kept++;
+                }
+                wmSet(packed, buf, rec);
+              }
+            }
+          }
           // RGBA bytes into an array (not into a pixel buffer), with the default row layout.
           if (args[4] === 0x1908 && args[5] === 0x1401 && args[2] > 0 && args[3] > 0 && dst && _isView(dst) &&
               !(isGl2 && (_apply(getParameter, gl, [0x0d02]) || _apply(getParameter, gl, [0x0d03]) || _apply(getParameter, gl, [0x0d04])))) {
@@ -546,6 +636,34 @@ try {
         } catch (_) { /* ignore */ }
         return result;
       });
+      if (isGl2) {
+        patchMethod(proto, 'getBufferSubData', (orig, gl, args) => {
+          const result = _apply(orig, gl, args);
+          try {
+            // PIXEL_PACK_BUFFER or COPY_READ_BUFFER: the buffer a read may have filled.
+            const binding = args[0] === 0x88eb ? 0x88ed : args[0] === 0x8f36 ? 0x8f36 : 0;
+            const buf = binding ? _apply(getParameter, gl, [binding]) : null;
+            const head = buf ? wmGet(packed, buf) : undefined;
+            const dst = args[2];
+            const size = dst ? ELEMENT_SIZE[read(taTag, dst)] : undefined;
+            if (head !== undefined && head !== null && size !== undefined) {
+              const start = (args.length > 3 ? args[3] | 0 : 0) * size;
+              const room = read(taBytes, dst) - start;
+              const length = _min(args.length > 4 && args[4] ? (args[4] | 0) * size : room, room);
+              const bytes = new _Uint8Array(read(taBuffer, dst), read(taOffset, dst) + start, length);
+              const from0 = args[1] | 0;
+              for (let q = head; q !== null; q = q.next) {
+                const from = _max(from0, q.offset), to = _min(from0 + length, q.offset + lengthOf(q.real));
+                // Only where the buffer still holds what the read put there.
+                for (let i = from; i < to; i++) {
+                  if (bytes[i - from0] === q.real[i - q.offset]) bytes[i - from0] = q.noised[i - q.offset];
+                }
+              }
+            }
+          } catch (_) { /* ignore */ }
+          return result;
+        });
+      }
     }
   }
 } catch (_) { /* ignore */ }
@@ -619,6 +737,23 @@ if (cfg.audio && G.AudioBuffer) {
       } catch (_) { /* ignore */ }
       return r;
     });
+    // Audio tapped inside an AudioWorklet gets the same kind of noise: the module above is loaded
+    // into the worklet first. The blob is made now, before any site script can touch built-ins.
+    const AWP = G.AudioWorklet && G.AudioWorklet.prototype;
+    const WP = G.Worklet && G.Worklet.prototype;
+    if (AWP && WP && G.Blob && G.URL && typeof G.URL.createObjectURL === 'function') {
+      const opts = _create(null);
+      opts.type = 'text/javascript';
+      const shimUrl = G.URL.createObjectURL(new G.Blob(['(' + _apply(_fnToString, workletShim, []) + ')(' + SEED + ');'], opts));
+      const shimmed = new _WeakSet();
+      patchMethod(WP, 'addModule', (orig, worklet, args) => {
+        if (_getPrototypeOf(worklet) !== AWP || _apply(_wsHas, shimmed, [worklet])) return _apply(orig, worklet, args);
+        _apply(_wsAdd, shimmed, [worklet]);
+        // The page's module loads either way, even if a site's policy refuses the noise module.
+        const load = () => _apply(orig, worklet, args);
+        return _apply(_then, _apply(orig, worklet, [shimUrl]), [load, load]);
+      });
+    }
     const AN = G.AnalyserNode && G.AnalyserNode.prototype;
     if (AN) {
       for (const name of ['getFloatFrequencyData', 'getFloatTimeDomainData']) {
@@ -640,6 +775,94 @@ if (cfg.audio && G.AudioBuffer) {
         });
       }
     }
+  } catch (_) { /* ignore */ }
+}
+
+// The module loaded into an AudioWorklet's scope ahead of the page's own. It gives what each
+// processor receives the profile's audio noise (by absolute frame), and keeps the functions it
+// replaces looking native there too. It runs in a scope of its own: nothing outside it is used.
+function workletShim(SEED) {
+  'use strict';
+  const G = globalThis;
+  const _apply = Reflect.apply;
+  const _defineProperty = Object.defineProperty;
+  const _getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  const _fnToString = Function.prototype.toString;
+  const _imul = Math.imul;
+  const _wmGet = WeakMap.prototype.get, _wmHas = WeakMap.prototype.has, _wmSet = WeakMap.prototype.set;
+  const shown = new WeakMap(); // replacement -> name (native) or the function it stands for
+  const taLength = _getOwnPropertyDescriptor(Object.getPrototypeOf(Float32Array.prototype), 'length').get;
+  const frameGetter = (_getOwnPropertyDescriptor(G, 'currentFrame') || {}).get;
+  const rateGetter = (_getOwnPropertyDescriptor(G, 'sampleRate') || {}).get;
+  const h32 = (a, b) => {
+    let x = (SEED ^ _imul(a | 0, 0x9e3779b1) ^ _imul(b | 0, 0x85ebca77)) >>> 0;
+    x ^= x >>> 16; x = _imul(x, 0x7feb352d);
+    x ^= x >>> 15; x = _imul(x, 0x846ca68b);
+    x ^= x >>> 16;
+    return x >>> 0;
+  };
+  const STEP = 89;
+  const perturb = (arr, channel, rate, start) => {
+    const n = _apply(taLength, arr, []);
+    const key = (rate | 0) ^ _imul(channel + 1, 0x27d4eb2d) ^ 0x5aa5;
+    const first = h32(key, 0) % STEP;
+    for (let i = start + ((first - (start % STEP) + STEP) % STEP); i < start + n; i += STEP) {
+      const j = i - start;
+      const v = arr[j];
+      if (v === 0) continue;
+      const r = h32(key, i);
+      const mag = 2.2e-7 + 3.8e-7 * ((r >>> 8) / 16777216);
+      arr[j] = v + v * ((r & 1) ? mag : -mag);
+    }
+  };
+  try {
+    const ts = _getOwnPropertyDescriptor(Function.prototype, 'toString');
+    const toString = {
+      toString() {
+        if (_apply(_wmHas, shown, [this])) {
+          const v = _apply(_wmGet, shown, [this]);
+          return typeof v === 'string' ? 'function ' + v + '() { [native code] }' : _apply(_fnToString, v, []);
+        }
+        return _apply(_fnToString, this, []);
+      },
+    }.toString;
+    _apply(_wmSet, shown, [toString, 'toString']);
+    _defineProperty(Function.prototype, 'toString', { value: toString, writable: ts.writable, enumerable: ts.enumerable, configurable: ts.configurable });
+    const reg = _getOwnPropertyDescriptor(G, 'registerProcessor');
+    if (!reg || typeof reg.value !== 'function') return;
+    const register = reg.value;
+    const registerProcessor = {
+      registerProcessor(name, ctor) {
+        try {
+          const proto = ctor && ctor.prototype;
+          const d = proto && _getOwnPropertyDescriptor(proto, 'process');
+          if (d && typeof d.value === 'function' && !_apply(_wmHas, shown, [d.value])) {
+            const process = d.value;
+            const replacement = {
+              process(inputs, outputs, parameters) {
+                try {
+                  const frame = frameGetter ? _apply(frameGetter, G, []) : 0;
+                  const rate = rateGetter ? _apply(rateGetter, G, []) : 0;
+                  for (let i = 0; i < inputs.length; i++) {
+                    const input = inputs[i];
+                    for (let c = 0; c < input.length; c++) perturb(input[c], c, rate, frame);
+                  }
+                } catch (_) { /* ignore */ }
+                return _apply(process, this, [inputs, outputs, parameters]);
+              },
+            }.process;
+            _defineProperty(replacement, 'length', { value: process.length });
+            _defineProperty(replacement, 'name', { value: process.name });
+            _apply(_wmSet, shown, [replacement, process]);
+            _defineProperty(proto, 'process', { value: replacement, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable });
+          }
+        } catch (_) { /* ignore */ }
+        return _apply(register, G, [name, ctor]);
+      },
+    }.registerProcessor;
+    _defineProperty(registerProcessor, 'length', { value: register.length });
+    _apply(_wmSet, shown, [registerProcessor, 'registerProcessor']);
+    _defineProperty(G, 'registerProcessor', { value: registerProcessor, writable: reg.writable, enumerable: reg.enumerable, configurable: reg.configurable });
   } catch (_) { /* ignore */ }
 }
 

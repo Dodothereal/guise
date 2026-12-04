@@ -184,8 +184,12 @@ fn identity_end_to_end() {
     assert_eq!(s(&ra, "nested_worker"), "6|4");
     assert_eq!(s(&ra, "sandbox_iframe"), "6|function get hardwareConcurrency() { [native code] }");
     // Every route to the pixels agrees; what a page writes itself reads back exactly.
-    for key in ["canvas_paths", "canvas_sizes", "put_roundtrip", "redraw_roundtrip", "audio_roundtrip"] {
+    for key in ["canvas_paths", "canvas_sizes", "put_roundtrip", "redraw_roundtrip", "audio_roundtrip", "videoframe_matches_canvas"] {
         assert_eq!(ra[key], true, "{key}: {}", ra[key]);
+    }
+    // Reading WebGL through a pixel buffer agrees with reading it directly (needs WebGL 2).
+    if ra["pbo_matches_readpixels"] != "n/a" && !s(&ra, "pbo_matches_readpixels").starts_with("ERR") {
+        assert_eq!(ra["pbo_matches_readpixels"], true, "pbo: {}", ra["pbo_matches_readpixels"]);
     }
     // Canvas: stable within a profile, exact on flat fills, never altered by reading.
     assert_eq!(ra["canvas"], ra["canvas_again"]);
@@ -193,7 +197,7 @@ fn identity_end_to_end() {
     assert_eq!(ra["canvas_unchanged"], true);
     // The two profiles measure differently. (Machines without a GPU, like CI runners, have no WebGL.)
     let unavailable = |v: &Value| v.as_str().is_some_and(|s| s.starts_with("ERR"));
-    for key in ["canvas", "canvas_pixels", "webgl_pixels", "audio", "rect", "measure_text"] {
+    for key in ["canvas", "canvas_pixels", "webgl_pixels", "audio", "rect", "measure_text", "videoframe", "audioworklet"] {
         if unavailable(&ra[key]) && unavailable(&rb[key]) && key.starts_with("webgl") {
             eprintln!("{key}: not available on this machine, skipped");
             continue;
@@ -206,7 +210,7 @@ fn identity_end_to_end() {
     let ha = start(&data, &a.id);
     let ra2 = server.wait("alpha", Duration::from_secs(90));
     stop(&data, &a.id, ha);
-    for key in ["canvas", "canvas_pixels", "webgl_pixels", "audio", "gpu", "rect", "measure_text", "hw"] {
+    for key in ["canvas", "canvas_pixels", "webgl_pixels", "audio", "gpu", "rect", "measure_text", "hw", "videoframe", "audioworklet"] {
         assert_eq!(ra[key], ra2[key], "{key} should be stable across restarts");
     }
     // Profile B kept this computer's settings.

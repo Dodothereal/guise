@@ -41,8 +41,9 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
 | `navigator.deviceMemory` | This computer's value, as its browser reports it, unless you fix one (a fixed value can differ from the request header, see below). |
 | WebGL vendor and renderer | A plausible model of the same make as this computer's GPU (or real, or custom). |
 | Canvas 2D, OffscreenCanvas | The lowest bit of one colour channel on a sparse set of opaque edge pixels, chosen from the pixel, its neighbours and its position. The whole canvas, a part, single pixels, another canvas size and an image made from the canvas all read back the same; flat fills and pixels written with `putImageData` stay exact; the drawing itself is never altered. |
-| WebGL pixels | The same noise on `readPixels` and on WebGL canvases read as images, in canvas coordinates, so both routes agree. |
-| Audio | A change of about two units in the last place on one sample in 89 of audio the browser rendered (`OfflineAudioContext`), below −130 dB; samples a page writes itself stay exact. Tiny offsets on analyser output. |
+| WebGL pixels | The same noise on `readPixels` (into arrays or into WebGL 2 pixel buffers read back with `getBufferSubData`) and on WebGL canvases read as images, in canvas coordinates, so every route agrees. |
+| `VideoFrame` | A frame made from a canvas or an image bitmap is made from a noised copy, so its pixels equal reading the canvas. |
+| Audio | A change of about two units in the last place on one sample in 89 of audio the browser rendered (`OfflineAudioContext`), below −130 dB; samples a page writes itself stay exact. Audio tapped inside an `AudioWorklet` gets the same kind of noise from a small module loaded into the worklet before the page's own. Tiny offsets on analyser output. |
 | Element and text sizes | Off by default. When switched on: sub-pixel offsets on `getBoundingClientRect`, `getClientRects` and `TextMetrics`. |
 | Screen | Real by default; custom sizes clamp window metrics consistently. Each profile opens its first window at a size of its own. |
 | `navigator.webdriver` | `false`, like a normal browser. |
@@ -59,9 +60,11 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
   can notice. It can't read the real values through these, and the frames carry a per-profile
   extension-style name rather than anything that names Guise. Only a modified browser build can
   remove this entirely.
-- **Some routes to pixels and samples are not covered:** reading a canvas through `VideoFrame`,
-  WebGL reads into pixel buffers, and audio taken inside an `AudioWorklet` return this computer's
-  real output, which every profile on it shares.
+- **Some rarer routes to pixels are not covered:** pictures rendered with WebGPU and read back
+  through GPU buffers, and the video stream of a canvas (`captureStream`) processed frame by frame,
+  return this computer's real output, which every profile on it shares. WebGPU's adapter
+  description (for example `apple | metal-3`) is shared too. A site whose security policy refuses
+  blob scripts in audio worklets sees real worklet audio.
 - **Fonts** come from this computer. Font lists are common to everyone with the same OS setup, but
   they are a stable signal that two profiles on one machine share. Combined with the same IP address
   it narrows things down; give important profiles their own proxy.
@@ -91,8 +94,9 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
 - tabs brought back from the last session load with the identity in place;
 - workers, nested workers, iframes and sandboxed iframes agree with their page;
 - replaced functions look native, also from another frame, and errors carry no trace of the script;
-- every route to a canvas agrees, pixels and samples a page wrote read back exactly, and reading a
-  canvas never changes it.
+- every route to a canvas agrees (including `VideoFrame` and WebGL 2 pixel buffers), audio tapped
+  inside an `AudioWorklet` differs per profile, pixels and samples a page wrote read back exactly,
+  and reading a canvas never changes it.
 
 Run it with `GUISE_E2E=1 cargo test -p guise-core --test e2e -- --nocapture`.
 

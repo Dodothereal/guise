@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.1
+
+### Privacy
+
+- Three more routes to a profile's pixels and audio now carry its noise, so they no longer return
+  this computer's real output (which every profile on it shares):
+  - a `VideoFrame` made from a canvas or an image bitmap, which now matches reading the canvas;
+  - WebGL 2 reads into pixel buffers (`readPixels` into a buffer, then `getBufferSubData`), which
+    now match reading the pixels directly;
+  - audio tapped inside an `AudioWorklet`, through a small module loaded into the worklet before
+    the page's own.
+
+### Performance
+
+- Measured and published in the README: about 0.13 s from launch to first frame (0.22 s with
+  3,000 profiles), about 50 MB of memory, no CPU while idle, ~3 MB per running profile's
+  supervisor, and a browser ready about half a second after Launch. `GUISE_TIMING=1` prints the
+  time to first frame, which is also logged on every start.
+
+### Release
+
+- `SHA256SUMS.txt` lists plain file names, so `shasum -c` works next to the downloads.
+
 ## 0.2.0
 
 The first round of fixes from three independent reviews (design, functional QA, privacy). Profiles
@@ -63,8 +86,9 @@ device that was updated.
 
 ### Known issue
 
-- Very occasionally a browser doesn't react to the stop request and is ended after a few seconds
-  instead (its session is still saved). This is being looked into.
+- Very occasionally a browser didn't react to the stop request and was ended after a few seconds
+  instead (its session is still saved). Seen three times while testing a build from before the
+  target-setup fix below; not reproduced in 28 runs since. The fallback stays in place.
 
 ## 0.1.0
 

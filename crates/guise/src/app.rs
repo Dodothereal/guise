@@ -835,6 +835,13 @@ impl eframe::App for App {
 
         if self.first_frame {
             self.first_frame = false;
+            if let Some(t) = crate::STARTED.get() {
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                guise_core::log_info!("first frame {ms:.0} ms after start ({} profiles)", self.profiles.len());
+                if std::env::var_os("GUISE_TIMING").is_some() {
+                    eprintln!("first frame {ms:.1} ms after start ({} profiles)", self.profiles.len());
+                }
+            }
             if !self.damaged.is_empty() {
                 let n = self.damaged.len();
                 let ids = self.damaged.join(", ");

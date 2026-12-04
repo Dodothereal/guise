@@ -14,7 +14,11 @@ mod views;
 use guise_core::ipc::{self, Channel, ManagerCommand};
 use guise_core::{DataDir, Store, store};
 
+/// When the process started, for the time-to-first-frame log line.
+pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = cli::parse_global(argv);
     let cmd = args.rest.first().cloned().unwrap_or_default();
