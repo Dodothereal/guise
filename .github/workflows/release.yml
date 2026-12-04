@@ -130,7 +130,8 @@ jobs:
             echo
             echo "macOS: the app is not notarised; right-click it and choose Open the first time. Windows: choose More info, then Run anyway if SmartScreen warns."
           } >> notes.md
-          cd artifacts && sha256sum */* > ../SHA256SUMS.txt && cd .. && cat SHA256SUMS.txt
+          # Plain file names, so `sha256sum -c SHA256SUMS.txt` works next to the downloads.
+          cd artifacts && for f in */*; do (cd "$(dirname "$f")" && sha256sum "$(basename "$f")"); done > ../SHA256SUMS.txt && cd .. && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
