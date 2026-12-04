@@ -140,7 +140,13 @@ pub fn run(cmd: &str, args: Args) -> i32 {
 }
 
 fn list(store: &Store, json: bool) -> Result<(), String> {
-    let profiles = store.load_profiles();
+    let (profiles, damaged) = store.load_profiles_report();
+    for id in &damaged {
+        eprintln!(
+            "Warning: profile {id} can't be read (its profile.json is damaged). Its browser data is still in {}.",
+            store.dir.browser_dir(id).display()
+        );
+    }
     if json {
         let rows: Vec<serde_json::Value> = profiles
             .iter()

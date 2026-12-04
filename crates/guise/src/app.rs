@@ -104,6 +104,7 @@ pub struct App {
     pub now: f64,
     pub first_frame: bool,
     pub shot: Option<crate::shot::Plan>,
+    pub damaged: Vec<String>,
 }
 
 impl App {
@@ -111,7 +112,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         ctx.set_fonts(theme::fonts());
         let settings = store.load_settings();
-        let profiles = store.load_profiles();
+        let (profiles, damaged) = store.load_profiles_report();
         let stats: HashMap<String, RunStats> = profiles.iter().map(|p| (p.id.clone(), supervisor::read_stats(&store.dir, &p.id))).collect();
         let groups = store.load_groups();
         let proxies = store.load_proxies();
@@ -184,6 +185,7 @@ impl App {
             now: 0.0,
             first_frame: true,
             shot: crate::shot::Plan::from_env(),
+            damaged,
         };
         if let Some(plan) = app.shot.take() {
             plan.setup(&mut app, &ctx);
@@ -789,6 +791,16 @@ impl eframe::App for App {
 
         if self.first_frame {
             self.first_frame = false;
+            if !self.damaged.is_empty() {
+                let n = self.damaged.len();
+                let ids = self.damaged.join(", ");
+                self.toast(
+                    &ctx,
+                    Tone::Warn,
+                    if n == 1 { "A profile couldn't be read".to_string() } else { format!("{n} profiles couldn't be read") },
+                    format!("Damaged profile.json in {ids}. Browser data is untouched."),
+                );
+            }
             if self.settings.show_onboarding && self.profiles.is_empty() {
                 self.dialog = Some(views::dialogs::Dialog::Welcome);
             }

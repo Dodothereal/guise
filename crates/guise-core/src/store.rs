@@ -42,11 +42,16 @@ impl Store {
 
     /// Read every profile. Unreadable profiles are logged and skipped, never fatal.
     pub fn load_profiles(&self) -> Vec<Profile> {
-        let Ok(rd) = fs::read_dir(self.dir.profiles_dir()) else { return Vec::new() };
+        self.load_profiles_report().0
+    }
+
+    /// Read every profile, and the ids of profiles that could not be read even from their backup.
+    pub fn load_profiles_report(&self) -> (Vec<Profile>, Vec<String>) {
+        let Ok(rd) = fs::read_dir(self.dir.profiles_dir()) else { return (Vec::new(), Vec::new()) };
         let dirs: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).collect();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
         let chunk = dirs.len().div_ceil(threads).max(1);
-        let mut out: Vec<Profile> = std::thread::scope(|s| {
+        let results: Vec<Result<Profile, String>> = std::thread::scope(|s| {
             let handles: Vec<_> = dirs
                 .chunks(chunk)
                 .map(|part| {
@@ -57,19 +62,16 @@ impl Store {
                                 if !file.exists() {
                                     return None;
                                 }
-                                match read_json::<Profile>(&file) {
-                                    Ok(mut p) => {
-                                        // The folder name is the source of truth for the id.
-                                        if let Some(name) = d.file_name().and_then(|n| n.to_str()) {
-                                            p.id = name.to_string();
-                                        }
-                                        Some(p)
-                                    }
-                                    Err(e) => {
-                                        log_error!("could not read {}: {e}", file.display());
-                                        None
-                                    }
-                                }
+                                let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                                Some(
+                                    read_profile_file(&file)
+                                        .map(|mut p| {
+                                            // The folder name is the source of truth for the id.
+                                            p.id = name.clone();
+                                            p
+                                        })
+                                        .map_err(|_| name),
+                                )
                             })
                             .collect::<Vec<_>>()
                     })
@@ -77,15 +79,24 @@ impl Store {
                 .collect();
             handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
         });
+        let mut out = Vec::with_capacity(results.len());
+        let mut damaged = Vec::new();
+        for r in results {
+            match r {
+                Ok(p) => out.push(p),
+                Err(id) => damaged.push(id),
+            }
+        }
         out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
-        out
+        damaged.sort();
+        (out, damaged)
     }
 
     pub fn load_profile(&self, id: &str) -> io::Result<Profile> {
         if !is_valid_id(id) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile id"));
         }
-        let mut p: Profile = read_json(&self.dir.profile_file(id))?;
+        let mut p: Profile = read_profile_file(&self.dir.profile_file(id))?;
         p.id = id.to_string();
         Ok(p)
     }
@@ -95,7 +106,12 @@ impl Store {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile id"));
         }
         fs::create_dir_all(self.dir.browser_dir(&p.id))?;
-        write_json(&self.dir.profile_file(&p.id), p)
+        let file = self.dir.profile_file(&p.id);
+        // Keep the previous good version: a damaged file can then be recovered.
+        if read_json::<Profile>(&file).is_ok() {
+            let _ = fs::copy(&file, file.with_extension("json.bak"));
+        }
+        write_json(&file, p)
     }
 
     /// Delete a profile and all of its browser data. Refuses while it is running.
@@ -388,6 +404,28 @@ pub fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+/// Read a `profile.json`, falling back to its backup (and restoring it) if it is damaged.
+fn read_profile_file(file: &Path) -> io::Result<Profile> {
+    match read_json::<Profile>(file) {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            let backup = file.with_extension("json.bak");
+            match read_json::<Profile>(&backup) {
+                Ok(p) => {
+                    log_warn!("{} was damaged ({e}); restored the previous version", file.display());
+                    let _ = fs::copy(file, file.with_extension("json.damaged"));
+                    let _ = fs::copy(&backup, file);
+                    Ok(p)
+                }
+                Err(_) => {
+                    log_error!("could not read {}: {e}", file.display());
+                    Err(e)
+                }
+            }
+        }
+    }
+}
+
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     let bytes = fs::read(path)?;
     serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
@@ -440,13 +478,30 @@ mod tests {
         // A damaged file is skipped, not fatal.
         fs::create_dir_all(root.join("profiles/broken")).unwrap();
         fs::write(root.join("profiles/broken/profile.json"), b"{nope").unwrap();
-        let all = store.load_profiles();
+        let (all, damaged) = store.load_profiles_report();
         assert_eq!(all.len(), 25);
+        assert_eq!(damaged, vec!["broken".to_string()]);
         assert_eq!(all[0].name, "P0");
         let id = all[3].id.clone();
         assert_eq!(store.load_profile(&id).unwrap().name, "P3");
         store.delete_profile(&id).unwrap();
         assert_eq!(store.load_profiles().len(), 24);
+        util::remove_dir_all_retry(&root).unwrap();
+    }
+
+    #[test]
+    fn damaged_profile_is_recovered_from_backup() {
+        let (store, root) = temp_store();
+        let mut p = Profile { id: new_id(), name: "First".into(), ..Default::default() };
+        store.save_profile(&p).unwrap();
+        p.name = "Second".into();
+        store.save_profile(&p).unwrap();
+        fs::write(store.dir.profile_file(&p.id), b"{ damaged").unwrap();
+        let (all, damaged) = store.load_profiles_report();
+        assert!(damaged.is_empty());
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "First", "the last good version comes back");
+        assert!(store.load_profile(&p.id).is_ok(), "and the file itself is repaired");
         util::remove_dir_all_retry(&root).unwrap();
     }
 
