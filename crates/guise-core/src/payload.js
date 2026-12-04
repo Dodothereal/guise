@@ -469,8 +469,8 @@ if (cfg.canvas) {
           const info = wmGet(kinds, canvas);
           if (info === undefined) return _apply(orig, canvas, args);
           if (info.kind === '2d') return withNoise2d(canvas, info.ctx, () => _apply(orig, canvas, args));
-          if (info.kind === 'webgl' && cfg.webgl_noise && G.document && createElement && drawImage) {
-            // WebGL canvases can't be written to: encode a 2D copy instead.
+          if ((info.kind !== 'webgl' || cfg.webgl_noise) && G.document && createElement && drawImage) {
+            // WebGL, WebGPU and bitmap canvases can't be written to: encode a 2D copy instead.
             const size = sizeOf(canvas);
             if (!size.w || !size.h || size.w * size.h > MAX_PIXELS) return _apply(orig, canvas, args);
             const tmp = _apply(createElement, G.document, ['canvas']);
@@ -488,9 +488,21 @@ if (cfg.canvas) {
     }
 
     if (OCP) {
+      const offGetContext2 = OCP.getContext;
+      const drawOff = O2D && O2D.drawImage;
       patchMethod(OCP, 'convertToBlob', (orig, canvas, args) => {
         const info = wmGet(kinds, canvas);
-        if (info !== undefined && info.kind === '2d') return withNoise2d(canvas, info.ctx, () => _apply(orig, canvas, args));
+        if (info === undefined) return _apply(orig, canvas, args);
+        if (info.kind === '2d') return withNoise2d(canvas, info.ctx, () => _apply(orig, canvas, args));
+        if ((info.kind !== 'webgl' || cfg.webgl_noise) && G.OffscreenCanvas && drawOff) {
+          const size = sizeOf(canvas);
+          if (!size.w || !size.h || size.w * size.h > MAX_PIXELS) return _apply(orig, canvas, args);
+          const tmp = new G.OffscreenCanvas(size.w, size.h);
+          const tctx = _apply(offGetContext2, tmp, ['2d']);
+          if (!tctx) return _apply(orig, canvas, args);
+          _apply(drawOff, tctx, [canvas, 0, 0]);
+          return withNoise2d(tmp, tctx, () => _apply(orig, tmp, args));
+        }
         return _apply(orig, canvas, args);
       });
     }
@@ -667,6 +679,72 @@ try {
     }
   }
 } catch (_) { /* ignore */ }
+
+// ---------------------------------------------------------------------------------------------
+// WebGPU: a texture copied into a buffer and read back (including a canvas copied into a
+// texture) gets the same noise, in texture coordinates and the canvas's channel order, so it agrees
+// with reading the same picture from a canvas.
+// ---------------------------------------------------------------------------------------------
+
+if (cfg.webgl_noise && G.GPUCommandEncoder && G.GPUBuffer && G.GPUTexture) {
+  try {
+    const CE = G.GPUCommandEncoder.prototype;
+    const BP = G.GPUBuffer.prototype;
+    const TP = G.GPUTexture.prototype;
+    const texFormat = getterOf(TP, 'format');
+    const _isArray = Array.isArray;
+    const copies = new _WeakMap(); // buffer -> the last texture copy into it
+    const FORMATS = _create(null);
+    FORMATS['rgba8unorm'] = false; FORMATS['rgba8unorm-srgb'] = false;
+    FORMATS['bgra8unorm'] = true; FORMATS['bgra8unorm-srgb'] = true;
+    patchMethod(CE, 'copyTextureToBuffer', (orig, enc, args) => {
+      const result = _apply(orig, enc, args);
+      try {
+        const src = args[0], dst = args[1], size = args[2];
+        const bgra = FORMATS[read(texFormat, src.texture)];
+        if (bgra !== undefined && dst && dst.buffer) {
+          let w, h;
+          if (_isArray(size)) { w = size[0] | 0; h = size.length > 1 ? size[1] | 0 : 1; } else { w = size.width | 0; h = size.height === undefined ? 1 : size.height | 0; }
+          const stride = dst.bytesPerRow | 0;
+          if (w > 0 && h > 0 && w * h <= MAX_PIXELS && stride >= w * 4) wmSet(copies, dst.buffer, { offset: dst.offset | 0, stride, w, h, bgra });
+        }
+      } catch (_) { /* ignore */ }
+      return result;
+    });
+    patchMethod(BP, 'getMappedRange', (orig, buf, args) => {
+      const range = _apply(orig, buf, args);
+      try {
+        const c = wmGet(copies, buf);
+        if (c !== undefined) {
+          const start = args.length > 0 ? args[0] | 0 : 0;
+          const bytes = new _Uint8Array(range);
+          const n = lengthOf(bytes);
+          // Gather the copied rows that lie in this range into RGBA, add the noise, put them back.
+          const rgba = new _Uint8Array(c.w * c.h * 4);
+          const r0 = c.bgra ? 2 : 0, b0 = c.bgra ? 0 : 2;
+          for (let y = 0; y < c.h; y++) {
+            const row = c.offset + y * c.stride - start;
+            if (row < 0 || row + c.w * 4 > n) return range;
+            for (let x = 0; x < c.w; x++) {
+              const i = row + x * 4, k = (y * c.w + x) * 4;
+              rgba[k] = bytes[i + r0]; rgba[k + 1] = bytes[i + 1]; rgba[k + 2] = bytes[i + b0]; rgba[k + 3] = bytes[i + 3];
+            }
+          }
+          if (noisePixels(new _Uint32Array(rgba.buffer), 0, 0, c.w, rgba, 0, 0, c.w, c.h, c.w, c.h, null, false)) {
+            for (let y = 0; y < c.h; y++) {
+              const row = c.offset + y * c.stride - start;
+              for (let x = 0; x < c.w; x++) {
+                const i = row + x * 4, k = (y * c.w + x) * 4;
+                bytes[i + r0] = rgba[k]; bytes[i + 1] = rgba[k + 1]; bytes[i + b0] = rgba[k + 2];
+              }
+            }
+          }
+        }
+      } catch (_) { /* ignore */ }
+      return range;
+    });
+  } catch (_) { /* ignore */ }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Audio: changes of about two units in the last place of a float sample, on one sample in 89, in

@@ -43,6 +43,7 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
 | Canvas 2D, OffscreenCanvas | The lowest bit of one colour channel on a sparse set of opaque edge pixels, chosen from the pixel, its neighbours and its position. The whole canvas, a part, single pixels, another canvas size and an image made from the canvas all read back the same; flat fills and pixels written with `putImageData` stay exact; the drawing itself is never altered. |
 | WebGL pixels | The same noise on `readPixels` (into arrays or into WebGL 2 pixel buffers read back with `getBufferSubData`) and on WebGL canvases read as images, in canvas coordinates, so every route agrees. |
 | `VideoFrame` | A frame made from a canvas or an image bitmap is made from a noised copy, so its pixels equal reading the canvas. |
+| WebGPU pixels | A texture copied into a buffer and read back (including a canvas copied into a texture) gets the same noise, in texture coordinates and the canvas's channel order; a WebGPU canvas encoded as an image is noised like any other. |
 | Audio | A change of about two units in the last place on one sample in 89 of audio the browser rendered (`OfflineAudioContext`), below −130 dB; samples a page writes itself stay exact. Audio tapped inside an `AudioWorklet` gets the same kind of noise from a small module loaded into the worklet before the page's own. Tiny offsets on analyser output. |
 | Element and text sizes | Off by default. When switched on: sub-pixel offsets on `getBoundingClientRect`, `getClientRects` and `TextMetrics`. |
 | Screen | Real by default; custom sizes clamp window metrics consistently. Each profile opens its first window at a size of its own. |
@@ -60,11 +61,11 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
   can notice. It can't read the real values through these, and the frames carry a per-profile
   extension-style name rather than anything that names Guise. Only a modified browser build can
   remove this entirely.
-- **Some rarer routes to pixels are not covered:** pictures rendered with WebGPU and read back
-  through GPU buffers, and the video stream of a canvas (`captureStream`) processed frame by frame,
-  return this computer's real output, which every profile on it shares. WebGPU's adapter
-  description (for example `apple | metal-3`) is shared too. A site whose security policy refuses
-  blob scripts in audio worklets sees real worklet audio.
+- **A few rare routes are not covered:** the video stream of a canvas (`captureStream`) processed
+  frame by frame, and WebGPU work that is read back without a texture copy (compute results), return
+  this computer's real output, which every profile on it shares. WebGPU's adapter description (for
+  example `apple | metal-3`) is shared too. A site whose security policy refuses blob scripts in
+  audio worklets sees real worklet audio.
 - **Fonts** come from this computer. Font lists are common to everyone with the same OS setup, but
   they are a stable signal that two profiles on one machine share. Combined with the same IP address
   it narrows things down; give important profiles their own proxy.
@@ -94,7 +95,8 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
 - tabs brought back from the last session load with the identity in place;
 - workers, nested workers, iframes and sandboxed iframes agree with their page;
 - replaced functions look native, also from another frame, and errors carry no trace of the script;
-- every route to a canvas agrees (including `VideoFrame` and WebGL 2 pixel buffers), audio tapped
+- every route to a canvas agrees (including `VideoFrame`, WebGL 2 pixel buffers and WebGPU
+  texture read-backs), audio tapped
   inside an `AudioWorklet` differs per profile, pixels and samples a page wrote read back exactly,
   and reading a canvas never changes it.
 

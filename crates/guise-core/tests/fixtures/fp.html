@@ -194,6 +194,43 @@
     await ctx.startRendering();
     return await got;
   });
+  // WebGPU: a canvas copied into a texture and read back, and a WebGPU canvas encoded as an image.
+  const gpuDevice = async () => {
+    if (!navigator.gpu) return null;
+    const adapter = await navigator.gpu.requestAdapter();
+    return adapter ? await adapter.requestDevice() : null;
+  };
+  await safe('webgpu_readback', async () => {
+    const device = await gpuDevice(); if (!device) return 'n/a';
+    const [c, x] = drawCanvas(); x.getImageData(0, 0, 1, 1);
+    const img = x.getImageData(0, 0, c.width, c.height).data;
+    const tex = device.createTexture({ size: [c.width, c.height], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT });
+    device.queue.copyExternalImageToTexture({ source: c }, { texture: tex }, [c.width, c.height]);
+    const stride = Math.ceil(c.width * 4 / 256) * 256;
+    const buf = device.createBuffer({ size: stride * c.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: stride }, [c.width, c.height]);
+    device.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(buf.getMappedRange());
+    const out = new Uint8Array(c.width * c.height * 4); let diff = 0;
+    for (let y = 0; y < c.height; y++) for (let px = 0; px < c.width; px++) {
+      const i = y * stride + px * 4, k = (y * c.width + px) * 4;
+      for (let ch = 0; ch < 4; ch++) out[k + ch] = bytes[i + ch];
+      if (img[k + 3] === 255 && (img[k] !== bytes[i] || img[k + 1] !== bytes[i + 1] || img[k + 2] !== bytes[i + 2])) diff++;
+    }
+    buf.unmap();
+    return { hash: await sha(out), matches: diff === 0 ? true : diff + ' opaque pixels differ' };
+  });
+  await safe('webgpu_canvas', async () => {
+    const device = await gpuDevice(); if (!device) return 'n/a';
+    const [src] = drawCanvas();
+    const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+    const ctx = c.getContext('webgpu');
+    ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT, alphaMode: 'premultiplied' });
+    device.queue.copyExternalImageToTexture({ source: src }, { texture: ctx.getCurrentTexture() }, [src.width, src.height]);
+    return sha(c.toDataURL());
+  });
   document.getElementById('status').textContent = 'done';
   await fetch('/report?p=' + encodeURIComponent(tag), { method: 'POST', body: JSON.stringify(r) });
 })();

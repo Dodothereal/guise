@@ -187,6 +187,17 @@ fn identity_end_to_end() {
     for key in ["canvas_paths", "canvas_sizes", "put_roundtrip", "redraw_roundtrip", "audio_roundtrip", "videoframe_matches_canvas"] {
         assert_eq!(ra[key], true, "{key}: {}", ra[key]);
     }
+    // WebGPU (when the machine has it): a canvas read back through a texture agrees with reading the
+    // canvas, and differs per profile; so does a WebGPU canvas encoded as an image.
+    if ra["webgpu_readback"].is_object() {
+        assert_eq!(ra["webgpu_readback"]["matches"], true, "webgpu: {}", ra["webgpu_readback"]);
+        assert_ne!(ra["webgpu_readback"]["hash"], rb["webgpu_readback"]["hash"], "webgpu readback should differ between profiles");
+    } else {
+        eprintln!("webgpu: not available on this machine ({}), skipped", ra["webgpu_readback"]);
+    }
+    if ra["webgpu_canvas"].is_string() && !s(&ra, "webgpu_canvas").starts_with("ERR") && ra["webgpu_canvas"] != "n/a" {
+        assert_ne!(ra["webgpu_canvas"], rb["webgpu_canvas"], "a WebGPU canvas should encode differently per profile");
+    }
     // Reading WebGL through a pixel buffer agrees with reading it directly (needs WebGL 2).
     if ra["pbo_matches_readpixels"] != "n/a" && !s(&ra, "pbo_matches_readpixels").starts_with("ERR") {
         assert_eq!(ra["pbo_matches_readpixels"], true, "pbo: {}", ra["pbo_matches_readpixels"]);

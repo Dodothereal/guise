@@ -4,13 +4,17 @@
 
 ### Privacy
 
-- Three more routes to a profile's pixels and audio now carry its noise, so they no longer return
+- More routes to a profile's pixels and audio now carry its noise, so they no longer return
   this computer's real output (which every profile on it shares):
   - a `VideoFrame` made from a canvas or an image bitmap, which now matches reading the canvas;
   - WebGL 2 reads into pixel buffers (`readPixels` into a buffer, then `getBufferSubData`), which
     now match reading the pixels directly;
   - audio tapped inside an `AudioWorklet`, through a small module loaded into the worklet before
-    the page's own.
+    the page's own;
+  - WebGPU textures copied into a buffer and read back (including a canvas copied into a texture),
+    which now match reading the canvas;
+  - canvases drawn with WebGPU or as bitmaps, encoded with `toDataURL`, `toBlob` or
+    `convertToBlob`.
 
 ### Performance
 
