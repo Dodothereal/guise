@@ -505,7 +505,20 @@ async fn serve_client(mut client: TcpStream, upstream: &ProxyConfig, stats: &Bri
                 if let Ok(mut last) = stats.last_error.lock() {
                     last.clone_from(&e.message);
                 }
-                crate::log_warn!("bridge: {}", e.message);
+                // While a proxy is down every connection fails: log the first, then a summary at
+                // most every 30 seconds.
+                static LOGGED_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+                static QUIET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let now = crate::util::now();
+                if stats.streak.load(Ordering::Relaxed) == 1 || now - LOGGED_AT.load(Ordering::Relaxed) >= 30 {
+                    LOGGED_AT.store(now, Ordering::Relaxed);
+                    match QUIET.swap(0, Ordering::Relaxed) {
+                        0 => crate::log_warn!("bridge: {}", e.message),
+                        n => crate::log_warn!("bridge: {} ({n} more failed connections since the last note)", e.message),
+                    }
+                } else {
+                    QUIET.fetch_add(1, Ordering::Relaxed);
+                }
             }
             Err(io::Error::other(e.message))
         }

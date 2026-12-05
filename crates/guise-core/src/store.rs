@@ -242,7 +242,12 @@ impl Store {
     // -- the small files -------------------------------------------------------------------------
 
     pub fn load_settings(&self) -> Settings {
-        self.read_small(&self.dir.settings_file(), "Settings")
+        let path = self.dir.settings_file();
+        let mut s: Settings = self.read_small(&path, "Settings");
+        if migrate_settings(&mut s) && path.exists() {
+            let _ = write_with_backup(&path, &s);
+        }
+        s
     }
     pub fn save_settings(&self, s: &Settings) -> io::Result<()> {
         write_with_backup(&self.dir.settings_file(), s)
@@ -482,6 +487,11 @@ fn read_profile_file(file: &Path) -> io::Result<(Profile, bool)> {
     let before = p.schema;
     migrate(&mut p);
     if p.schema != before {
+        // Keep the file as the older version wrote it, once, next to the updated one.
+        let original = file.with_file_name(format!("profile.schema{before}.json"));
+        if !original.exists() {
+            let _ = fs::copy(file, &original);
+        }
         let _ = write_with_backup(file, &p);
     } else if !backup_path(file).exists()
         && let Ok(bytes) = fs::read(file)
@@ -619,12 +629,37 @@ mod tests {
         let on_disk: Profile = read_json(&store.dir.profile_file(&id)).unwrap();
         assert_eq!(on_disk.schema, PROFILE_SCHEMA);
         assert!(backup_path(&store.dir.profile_file(&id)).exists());
+        // The file as the old version wrote it is kept.
+        let original: Profile = read_json(&store.dir.profile_dir(&id).join("profile.schema1.json")).unwrap();
+        assert_eq!((original.schema, original.fingerprint.hardware_concurrency), (1, 16));
         // A profile restored from its backup is reported once.
         fs::write(store.dir.profile_file(&id), b"{").unwrap();
         assert_eq!(store.load_profiles().len(), 1);
         let problems = store.take_problems();
         assert!(problems.len() == 1 && problems[0].contains("Old") && problems[0].contains("restored"), "{problems:?}");
         util::remove_dir_all_retry(&root).unwrap();
+    }
+
+    #[test]
+    fn old_settings_are_migrated() {
+        let (store, root) = temp_store();
+        // Written by 0.2.1: no schema, and new profiles shared this computer's screen.
+        fs::write(store.dir.settings_file(), br#"{"theme":"dark","new_profile":{"randomize_screen":false}}"#).unwrap();
+        let s = store.load_settings();
+        assert_eq!((s.schema, s.new_profile.randomize_screen, s.theme), (SETTINGS_SCHEMA, true, ThemePref::Dark));
+        let on_disk: Settings = read_json(&store.dir.settings_file()).unwrap();
+        assert_eq!(on_disk.schema, SETTINGS_SCHEMA);
+        // Today's settings are left as they are.
+        let mut now = Settings::default();
+        now.new_profile.randomize_screen = false;
+        store.save_settings(&now).unwrap();
+        assert!(!store.load_settings().new_profile.randomize_screen);
+        // A fresh folder writes nothing.
+        let (fresh, root2) = temp_store();
+        assert_eq!(fresh.load_settings().schema, SETTINGS_SCHEMA);
+        assert!(!fresh.dir.settings_file().exists());
+        util::remove_dir_all_retry(&root).unwrap();
+        util::remove_dir_all_retry(&root2).unwrap();
     }
 
     #[test]

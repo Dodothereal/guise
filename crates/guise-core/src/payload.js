@@ -15,6 +15,7 @@ const _create = Object.create;
 const _fnToString = Function.prototype.toString;
 const _imul = Math.imul;
 const _round = Math.round;
+const _ceil = Math.ceil;
 const _min = Math.min;
 const _max = Math.max;
 const _isFinite = Number.isFinite;
@@ -24,6 +25,7 @@ const _WeakMap = WeakMap;
 const _wmGet = WeakMap.prototype.get;
 const _wmHas = WeakMap.prototype.has;
 const _wmSet = WeakMap.prototype.set;
+const _wmDelete = WeakMap.prototype.delete;
 const _WeakSet = WeakSet;
 const _wsHas = WeakSet.prototype.has;
 const _wsAdd = WeakSet.prototype.add;
@@ -202,7 +204,10 @@ if (isWindow && cfg.screen) {
     const S = cfg.screen;
     const sp = G.Screen && G.Screen.prototype;
     const top = S.h - S.ah > 60 ? 25 : 0;
-    // Width and height are set natively (CSS media queries agree); the usable area is set here.
+    // The size is also set natively, so CSS media queries agree. Frames from other sites (which the
+    // browser doesn't let it reach) and pages that load before it applies get it from here too.
+    patchGetter(sp, 'width', () => S.w);
+    patchGetter(sp, 'height', () => S.h);
     patchGetter(sp, 'availWidth', () => S.aw);
     patchGetter(sp, 'availHeight', () => S.ah);
     patchGetter(sp, 'availLeft', () => 0);
@@ -255,12 +260,24 @@ function noisePixels(src, sx, sy, sw, dst, tx, ty, tw, th, cw, ch, skip, flip) {
     for (let x = x0; x < x1; x++) {
       const i = row + x;
       const v = src[i];
-      if ((v >>> 24) !== 255) continue;
+      const a = v >>> 24;
       const m = v & MASK;
-      const l = x > 0 ? nm(src[i - 1]) : m;
-      const r = x + 1 < cw ? nm(src[i + 1]) : m;
-      const u = y > 0 ? nm(src[i - sw]) : m;
-      const d = y + 1 < ch ? nm(src[i + sw]) : m;
+      let l, r, u, d;
+      if (a === 255) {
+        l = x > 0 ? nm(src[i - 1]) : m;
+        r = x + 1 < cw ? nm(src[i + 1]) : m;
+        u = y > 0 ? nm(src[i - sw]) : m;
+        d = y + 1 < ch ? nm(src[i + sw]) : m;
+      } else if (flip && a !== 0) {
+        // A WebGL read gives the drawing's own values, translucent ones included (no encoding
+        // shifts them): those pixels get the noise as well, compared with their whole neighbours.
+        l = x > 0 ? src[i - 1] & MASK : m;
+        r = x + 1 < cw ? src[i + 1] & MASK : m;
+        u = y > 0 ? src[i - sw] & MASK : m;
+        d = y + 1 < ch ? src[i + sw] & MASK : m;
+      } else {
+        continue;
+      }
       if (l === m && r === m && u === m && d === m) continue;
       const py = flip ? ch - 1 - y : y;
       const hsh = h32(m ^ _imul(x + 1, 0x27d4eb2d) ^ _imul(py + 1, 0x165667b1), l ^ r ^ u ^ d);
@@ -358,7 +375,8 @@ if (cfg.canvas) {
             const cw = size.w, ch = size.h;
             const r = rectOf(args);
             const tw = read(imgW, img), th = read(imgH, img);
-            if (cw && ch && cw * ch <= MAX_PIXELS && tw === r.w && th === r.h) {
+            // Any canvas size: only the requested area (and its border) is looked at.
+            if (cw && ch && tw * th <= MAX_PIXELS && tw === r.w && th === r.h) {
               const skip = skipFor(canvas, cw, ch);
               if (r.x === 0 && r.y === 0 && r.w === cw && r.h === ch) {
                 // The whole canvas: neighbours are all here. Masked bits are never changed, so
@@ -433,6 +451,10 @@ if (cfg.canvas) {
       const get = getImage[size.t], put = putImage[size.t];
       if (!w || !h || w * h > MAX_PIXELS || !get || !put) return fn();
       let img;
+      // The browser's first read-back of a canvas moves it off the GPU, and an image encoded
+      // before that move rounds translucent pixels differently from one encoded after it. Make
+      // that move first, so the first encode equals every later one.
+      try { _apply(get, ctx, [0, 0, 1, 1]); } catch (_) { /* ignore */ }
       try { img = _apply(get, ctx, [0, 0, w, h]); } catch (_) { return fn(); }
       const data = read(imgData, img);
       if (!isBytes(data)) return fn();
@@ -586,7 +608,11 @@ try {
       const taOffset = getterOf(taProto, 'byteOffset');
       const taBytes = getterOf(taProto, 'byteLength');
       const bindBuffer = proto.bindBuffer;
+      const pixelStorei = proto.pixelStorei;
       const packed = new _WeakMap(); // pixel buffer -> newest read into it (a short linked list)
+      const BINDINGS = _create(null); // buffer target -> its binding query
+      BINDINGS[0x88eb] = 0x88ed; BINDINGS[0x88ec] = 0x88ef; BINDINGS[0x8f36] = 0x8f36; BINDINGS[0x8f37] = 0x8f37;
+      BINDINGS[0x8892] = 0x8894; BINDINGS[0x8893] = 0x8895; BINDINGS[0x8a11] = 0x8a28; BINDINGS[0x8c8e] = 0x8c8f;
       patchMethod(proto, 'readPixels', (orig, gl, args) => {
         const result = _apply(orig, gl, args);
         try {
@@ -598,7 +624,7 @@ try {
             const buf = _apply(getParameter, gl, [0x88ed]);
             const cw = read(bufW, gl) | 0, ch = read(bufH, gl) | 0;
             const r = rectOf(args);
-            if (buf && cw && ch && cw * ch <= MAX_PIXELS) {
+            if (buf && cw && ch && r.w * r.h <= MAX_PIXELS) {
               const sx = _max(r.x - 1, 0), sy = _max(r.y - 1, 0);
               const sw = _min(r.x + r.w + 1, cw) - sx, sh = _min(r.y + r.h + 1, ch) - sy;
               if (sw > 0 && sh > 0) {
@@ -622,22 +648,41 @@ try {
               }
             }
           }
-          // RGBA bytes into an array (not into a pixel buffer), with the default row layout.
-          if (args[4] === 0x1908 && args[5] === 0x1401 && args[2] > 0 && args[3] > 0 && dst && _isView(dst) &&
-              !(isGl2 && (_apply(getParameter, gl, [0x0d02]) || _apply(getParameter, gl, [0x0d03]) || _apply(getParameter, gl, [0x0d04])))) {
+          // RGBA bytes into an array (not into a pixel buffer), in whatever row layout is set.
+          if (args[4] === 0x1908 && args[5] === 0x1401 && args[2] > 0 && args[3] > 0 && dst && _isView(dst)) {
             const cw = read(bufW, gl) | 0, ch = read(bufH, gl) | 0;
             const r = rectOf(args);
-            if (cw && ch && cw * ch <= MAX_PIXELS && r.w > 0 && r.h > 0) {
-              const offset = args.length > 7 ? (args[7] | 0) : 0;
-              const bytes = read(taBytes, dst) - offset;
-              if (bytes >= r.w * r.h * 4) {
-                const view = new _Uint8Array(read(taBuffer, dst), read(taOffset, dst) + offset, r.w * r.h * 4);
-                const sx = _max(r.x - 1, 0), sy = _max(r.y - 1, 0);
-                const sw = _min(r.x + r.w + 1, cw) - sx, sh = _min(r.y + r.h + 1, ch) - sy;
-                if (sw > 0 && sh > 0) {
-                  const around = new _Uint8Array(sw * sh * 4);
+            const rowLength = isGl2 ? _apply(getParameter, gl, [0x0d02]) | 0 : 0;
+            const skipRows = isGl2 ? _apply(getParameter, gl, [0x0d03]) | 0 : 0;
+            const skipPixels = isGl2 ? _apply(getParameter, gl, [0x0d04]) | 0 : 0;
+            const align = _apply(getParameter, gl, [0x0d05]) | 0 || 4;
+            const rowPixels = rowLength > 0 ? rowLength : r.w;
+            const stride = _ceil(rowPixels * 4 / align) * align;
+            const first = skipRows * stride + skipPixels * 4;
+            const span = first + (r.h - 1) * stride + r.w * 4;
+            const offset = args.length > 7 ? (args[7] | 0) : 0;
+            if (cw && ch && r.w * r.h <= MAX_PIXELS && r.w > 0 && r.h > 0 && rowPixels >= r.w && read(taBytes, dst) - offset >= span) {
+              const out = new _Uint8Array(read(taBuffer, dst), read(taOffset, dst) + offset, span);
+              const sx = _max(r.x - 1, 0), sy = _max(r.y - 1, 0);
+              const sw = _min(r.x + r.w + 1, cw) - sx, sh = _min(r.y + r.h + 1, ch) - sy;
+              if (sw > 0 && sh > 0) {
+                const custom = rowLength || skipRows || skipPixels || align > 4;
+                // Read the surroundings in the plain layout.
+                if (custom) { _apply(pixelStorei, gl, [0x0d02, 0]); _apply(pixelStorei, gl, [0x0d03, 0]); _apply(pixelStorei, gl, [0x0d04, 0]); _apply(pixelStorei, gl, [0x0d05, 4]); }
+                const around = new _Uint8Array(sw * sh * 4);
+                try {
                   _apply(orig, gl, [sx, sy, sw, sh, 0x1908, 0x1401, around]);
-                  noisePixels(new _Uint32Array(around.buffer), sx, sy, sw, view, r.x, r.y, r.w, r.h, cw, ch, null, true);
+                } finally {
+                  if (custom) { if (isGl2) { _apply(pixelStorei, gl, [0x0d02, rowLength]); _apply(pixelStorei, gl, [0x0d03, skipRows]); _apply(pixelStorei, gl, [0x0d04, skipPixels]); } _apply(pixelStorei, gl, [0x0d05, align]); }
+                }
+                if (first === 0 && stride === r.w * 4) {
+                  noisePixels(new _Uint32Array(around.buffer), sx, sy, sw, out, r.x, r.y, r.w, r.h, cw, ch, null, true);
+                } else {
+                  const rows = new _Uint8Array(r.w * r.h * 4);
+                  for (let y = 0; y < r.h; y++) for (let k = 0; k < r.w * 4; k++) rows[y * r.w * 4 + k] = out[first + y * stride + k];
+                  if (noisePixels(new _Uint32Array(around.buffer), sx, sy, sw, rows, r.x, r.y, r.w, r.h, cw, ch, null, true)) {
+                    for (let y = 0; y < r.h; y++) for (let k = 0; k < r.w * 4; k++) out[first + y * stride + k] = rows[y * r.w * 4 + k];
+                  }
                 }
               }
             }
@@ -646,11 +691,39 @@ try {
         return result;
       });
       if (isGl2) {
+        // A copy of a read's buffer into another buffer carries the read along.
+        patchMethod(proto, 'copyBufferSubData', (orig, gl, args) => {
+          const result = _apply(orig, gl, args);
+          try {
+            const from = _apply(getParameter, gl, [BINDINGS[args[0]] | 0]);
+            const to = _apply(getParameter, gl, [BINDINGS[args[1]] | 0]);
+            const head = from ? wmGet(packed, from) : undefined;
+            if (head !== undefined && head !== null && to && to !== from) {
+              const ro = args[2] | 0, wo = args[3] | 0, size = args[4] | 0;
+              let first = null, tail = null;
+              for (let q = head; q !== null; q = q.next) {
+                const a = _max(ro, q.offset), b = _min(ro + size, q.offset + lengthOf(q.real));
+                if (a >= b) continue;
+                const at = a - q.offset;
+                const rec = {
+                  offset: wo + (a - ro),
+                  real: new _Uint8Array(read(taBuffer, q.real), read(taOffset, q.real) + at, b - a),
+                  noised: new _Uint8Array(read(taBuffer, q.noised), read(taOffset, q.noised) + at, b - a),
+                  next: null,
+                };
+                if (first === null) first = rec; else tail.next = rec;
+                tail = rec;
+              }
+              if (first !== null) wmSet(packed, to, first);
+            }
+          } catch (_) { /* ignore */ }
+          return result;
+        });
         patchMethod(proto, 'getBufferSubData', (orig, gl, args) => {
           const result = _apply(orig, gl, args);
           try {
-            // PIXEL_PACK_BUFFER or COPY_READ_BUFFER: the buffer a read may have filled.
-            const binding = args[0] === 0x88eb ? 0x88ed : args[0] === 0x8f36 ? 0x8f36 : 0;
+            // Whichever binding point the page reads the buffer through.
+            const binding = BINDINGS[args[0]] | 0;
             const buf = binding ? _apply(getParameter, gl, [binding]) : null;
             const head = buf ? wmGet(packed, buf) : undefined;
             const dst = args[2];
@@ -705,6 +778,18 @@ if (cfg.webgl_noise && G.GPUCommandEncoder && G.GPUBuffer && G.GPUTexture) {
           const stride = dst.bytesPerRow | 0;
           if (w > 0 && h > 0 && w * h <= MAX_PIXELS && stride >= w * 4) wmSet(copies, dst.buffer, { offset: dst.offset | 0, stride, w, h, bgra });
         }
+      } catch (_) { /* ignore */ }
+      return result;
+    });
+    // A copy of such a buffer into another one carries the copy along.
+    patchMethod(CE, 'copyBufferToBuffer', (orig, enc, args) => {
+      const result = _apply(orig, enc, args);
+      try {
+        const short = typeof args[1] !== 'number';
+        const src = args[0], dst = short ? args[1] : args[2];
+        const so = short ? 0 : args[1] | 0, dOff = short ? 0 : args[3] | 0;
+        const c = wmGet(copies, src);
+        if (c !== undefined && dst) wmSet(copies, dst, { offset: c.offset - so + dOff, stride: c.stride, w: c.w, h: c.h, bgra: c.bgra });
       } catch (_) { /* ignore */ }
       return result;
     });
@@ -779,8 +864,27 @@ if (cfg.audio && G.AudioBuffer) {
       };
       patchMethod(OAC, 'startRendering', (orig, ctx, args) => {
         const p = _apply(orig, ctx, args);
-        // Runs before the page's own handlers and before the "complete" event.
+        // Runs before the page's own promise handlers.
         return _apply(_then, p, [mark]);
+      });
+      // The "complete" event fires before the promise settles: its buffer is marked when read.
+      const OACE = G.OfflineAudioCompletionEvent && G.OfflineAudioCompletionEvent.prototype;
+      if (OACE) patchGetter(OACE, 'renderedBuffer', (buf) => mark(buf));
+    }
+    // A ScriptProcessorNode hands each callback rendered audio in a buffer it reuses: every new
+    // event's buffer gets the noise afresh (once per event, however often the page reads it).
+    const APE = G.AudioProcessingEvent && G.AudioProcessingEvent.prototype;
+    if (APE) {
+      const seen = new _WeakSet();
+      patchGetter(APE, 'inputBuffer', (buf, ev) => {
+        try {
+          if (buf && !_apply(_wsHas, seen, [ev])) {
+            _apply(_wsAdd, seen, [ev]);
+            _apply(_wsAdd, rendered, [buf]);
+            _apply(_wmDelete, done, [buf]);
+          }
+        } catch (_) { /* ignore */ }
+        return buf;
       });
     }
     const isRendered = (buf) => _apply(_wsHas, rendered, [buf]);

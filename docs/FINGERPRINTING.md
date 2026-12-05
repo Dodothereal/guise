@@ -40,13 +40,13 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
 | `navigator.hardwareConcurrency` | Follows the profile's graphics model (or a fixed number you choose), in pages and workers alike. |
 | `navigator.deviceMemory` | This computer's value, as its browser reports it, unless you fix one (a fixed value can differ from the request header, see below). |
 | WebGL vendor and renderer | A plausible model of the same make as this computer's GPU (or real, or custom). |
-| Canvas 2D, OffscreenCanvas | The lowest bit of one colour channel on a sparse set of opaque edge pixels, chosen from the pixel, its neighbours and its position. The whole canvas, a part, single pixels, another canvas size and an image made from the canvas all read back the same; flat fills and pixels written with `putImageData` stay exact; the drawing itself is never altered. |
-| WebGL pixels | The same noise on `readPixels` (into arrays or into WebGL 2 pixel buffers read back with `getBufferSubData`) and on WebGL canvases read as images, in canvas coordinates, so every route agrees. |
+| Canvas 2D, OffscreenCanvas | The lowest bit of one colour channel on a sparse set of opaque edge pixels, chosen from the pixel, its neighbours and its position. The whole canvas, a part (of a canvas of any size), single pixels, another canvas size and an image made from the canvas all read back the same, and encoding a canvas twice gives the same image; flat fills and pixels written with `putImageData` stay exact; the drawing itself is never altered. |
+| WebGL pixels | The same noise on `readPixels` (into arrays in any row layout, or into WebGL 2 pixel buffers read back with `getBufferSubData` through any binding point, also after copying them into another buffer) and on WebGL canvases read as images, in canvas coordinates, so every route agrees. Translucent pixels of a WebGL read get it too. |
 | `VideoFrame` | A frame made from a canvas or an image bitmap is made from a noised copy, so its pixels equal reading the canvas. |
-| WebGPU pixels | A texture copied into a buffer and read back (including a canvas copied into a texture) gets the same noise, in texture coordinates and the canvas's channel order; a WebGPU canvas encoded as an image is noised like any other. |
-| Audio | A change of about two units in the last place on one sample in 89 of audio the browser rendered (`OfflineAudioContext`), below −130 dB; samples a page writes itself stay exact. Audio tapped inside an `AudioWorklet` gets the same kind of noise from a small module loaded into the worklet before the page's own. Tiny offsets on analyser output. |
+| WebGPU pixels | A texture copied into a buffer and read back (including a canvas copied into a texture, and that buffer copied into another one) gets the same noise, in texture coordinates and the canvas's channel order; a WebGPU canvas encoded as an image is noised like any other. |
+| Audio | A change of about two units in the last place on one sample in 89 of audio the browser rendered (`OfflineAudioContext`, read from the promise or in the `complete` event, and audio passed through a `ScriptProcessorNode`), below −130 dB; samples a page writes itself stay exact. Audio tapped inside an `AudioWorklet` gets the same kind of noise from a small module loaded into the worklet before the page's own. Tiny offsets on analyser output. |
 | Element and text sizes | Off by default. When switched on: sub-pixel offsets on `getBoundingClientRect`, `getClientRects` and `TextMetrics`. |
-| Screen | Each new profile reports a screen of its own: a common size at least as large as this computer's, so a window never measures larger than its screen. It is set in the browser itself, so CSS media queries agree; the usable area leaves room for the dock or task bar. "This computer's" or a custom size can be chosen per profile. Each profile also opens its first window at a size of its own. |
+| Screen | Each new profile reports a screen of its own: a common size at least as large as this computer's (and one such screens have at its pixel ratio), so a window never measures larger than its screen. It is set in the browser itself, so CSS media queries agree, and from the identity script, so frames from other sites and restored tabs report it too; the usable area leaves room for the dock or task bar. "This computer's" or a custom size can be chosen per profile. Each profile also opens its first window at a size and position of its own. |
 | `navigator.webdriver` | `false`, like a normal browser. |
 | User agent and client hints | Real by default. When another OS is claimed: consistent string, `navigator.platform` and full client hints, built with Chromium's own GREASE algorithm (verified against Chrome 158). |
 | Media device IDs | Already salted per profile by the browser; duplicates of a profile get new salts. |
@@ -61,16 +61,31 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
   can notice. It can't read the real values through these, and the frames carry a per-profile
   extension-style name rather than anything that names Guise. Only a modified browser build can
   remove this entirely.
+- **Noise changes hashes, not resemblance.** The changes are deliberately tiny (the lowest bit of
+  a few pixels, a few units in the last place of a few samples). Commercial fingerprinting hashes
+  the exact output, and those hashes differ per profile. A site that instead compares the images
+  or samples themselves loosely, or drops their lowest bit before hashing, finds that two profiles
+  render like the same kind of machine (the same GPU, system and fonts). That is true of any
+  noise-based protection; what it can't tell is which profile is which person.
 - **A few rare routes are not covered:** the video stream of a canvas (`captureStream`) processed
-  frame by frame, and WebGPU work that is read back without a texture copy (compute results), return
-  this computer's real output, which every profile on it shares. WebGPU's adapter description (for
-  example `apple | metal-3`) is shared too. A site whose security policy refuses blob scripts in
-  audio worklets sees real worklet audio.
+  frame by frame; `getImageData` with `pixelFormat: 'rgba-float16'`; WebGL reads of float
+  framebuffers and WebGPU textures in float formats; encoding a canvas larger than 16 megapixels;
+  and WebGPU work read back without a texture copy (compute results). These return this computer's
+  real output, which every profile on it shares. WebGPU's adapter description (for example
+  `apple | metal-3`) is shared too. A site whose security policy refuses blob scripts in audio
+  worklets sees real worklet audio.
+- **Shared system settings:** the keyboard layout (`navigator.keyboard.getLayoutMap()`), the list
+  of speech voices, the battery state on laptops, dark mode, colour depth and pixel ratio, the
+  audio output's sample rate and channels, and the JavaScript memory limit come from this computer,
+  like fonts. They are common to everyone with the same setup, but stable across its profiles.
 - **Fonts** come from this computer. Font lists are common to everyone with the same OS setup, but
   they are a stable signal that two profiles on one machine share. Combined with the same IP address
   it narrows things down; give important profiles their own proxy.
-- **Screen:** the manager learns this computer's screen size the first time it opens; until then a
-  profile set to its own screen reports the real one.
+- **Screen:** on Linux the manager learns this computer's screen size the first time it opens
+  (macOS and Windows tell Guise directly); until then a profile set to its own screen reports the
+  real one. In frames from other sites, CSS media queries about the screen size see this computer's
+  screen (scripts see the profile's). A pop-up window a site opens can be moved and resized only
+  within this computer's real screen, which a site allowed to open pop-ups can measure.
 - **GPU capabilities** (limits, extensions, shader precision) are the real GPU's; only the name and
   the pixel output change.
 - **A fixed memory value** shows in `navigator.deviceMemory` but not in the `Sec-CH-Device-Memory`
@@ -95,10 +110,12 @@ different, stable IDs**, and that each looks like an ordinary browser on a real 
 - tabs brought back from the last session load with the identity in place;
 - workers, nested workers, iframes and sandboxed iframes agree with their page;
 - replaced functions look native, also from another frame, and errors carry no trace of the script;
-- every route to a canvas agrees (including `VideoFrame`, WebGL 2 pixel buffers and WebGPU
-  texture read-backs), audio tapped
-  inside an `AudioWorklet` differs per profile, pixels and samples a page wrote read back exactly,
-  and reading a canvas never changes it.
+- every route to a canvas agrees (including `VideoFrame`, WebGL 2 pixel buffers and row layouts,
+  and WebGPU texture read-backs), encoding a canvas twice gives the same image, audio read in the
+  `complete` event or tapped inside an `AudioWorklet` differs per profile, pixels and samples a page
+  wrote read back exactly, and reading a canvas never changes it;
+- a frame from another site reports the profile's screen, and profiles claiming another operating
+  system send well-formed languages.
 
 Run it with `GUISE_E2E=1 cargo test -p guise-core --test e2e -- --nocapture`.
 

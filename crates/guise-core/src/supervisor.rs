@@ -387,6 +387,18 @@ async fn supervise(
     let saved = store.load_proxies();
     let mut host = store.load_host().unwrap_or_default();
     let fp = profile.fingerprint.clone();
+    // A screen of its own needs this computer's; the manager records it, and so does this when the
+    // system can tell (a folder used only from the command line).
+    if host.screen_width == 0
+        && let Some((w, h, scale)) = util::main_screen()
+    {
+        host.screen_width = w;
+        host.screen_height = h;
+        if host.device_pixel_ratio <= 0.0 {
+            host.device_pixel_ratio = scale;
+        }
+        let _ = store.save_host(&host);
+    }
 
     update_stats(data, id, |s| {
         s.last_opened_at = util::now();
@@ -525,7 +537,8 @@ async fn supervise(
         let platform_version = if fp.platform_version.is_empty() { ua::platform_versions(fp.os)[0].to_string() } else { fp.platform_version.clone() };
         Some(UaOverride {
             user_agent: ua::user_agent(fp.os, major, engine.brand),
-            accept_language: languages.as_ref().map(|l| geo::accept_language_header(l)),
+            // A plain list: the browser adds the weights itself, in the header only.
+            accept_language: languages.as_ref().map(|l| l.join(",")),
             platform: ua::navigator_platform(fp.os).to_string(),
             metadata: ua::metadata(fp.os, &platform_version, arch, &full_version, engine.brand),
         })
@@ -533,7 +546,7 @@ async fn supervise(
         None
     };
 
-    let facts = fingerprint::HostFacts::new(Some(host.gpu_renderer.as_str()), Some(&full_version)).with_screen(host.screen_width, host.screen_height);
+    let facts = fingerprint::HostFacts::from_host(&host, Some(&full_version));
     let cfg = PayloadConfig::build(&fp, &facts, ua_override.as_ref().map(|u| u.user_agent.clone()));
     let setup = std::sync::Arc::new(Setup {
         page_script: fingerprint::page_script(&cfg),
@@ -554,6 +567,7 @@ async fn supervise(
         queued_urls: std::collections::VecDeque::new(),
         pages: HashMap::new(),
         page_order: Vec::new(),
+        workers: HashMap::new(),
         launched: Instant::now(),
         restoring: resolved.restore_session,
     };
@@ -782,6 +796,9 @@ struct Targets {
     /// targetId -> sessionId of top-level pages.
     pages: HashMap<String, String>,
     page_order: Vec<String>,
+    /// targetId -> sessionId of workers that have their identity. The browser can attach one
+    /// worker several times (once for each page it serves); it is set up once.
+    workers: HashMap<String, String>,
     launched: Instant,
     /// The browser was asked to bring back its last session.
     restoring: bool,
@@ -792,6 +809,9 @@ impl Targets {
         match ev.method.as_str() {
             "Target.attachedToTarget" => self.attached(&ev.params, ev.session_id.as_deref()),
             "Target.detachedFromTarget" => {
+                if let Some(sid) = ev.params.get("sessionId").and_then(|s| s.as_str()) {
+                    self.workers.retain(|_, s| s.as_str() != sid);
+                }
                 if let Some(tid) = ev.params.get("targetId").and_then(|t| t.as_str()) {
                     self.pages.remove(tid);
                     self.page_order.retain(|t| t != tid);
@@ -928,6 +948,15 @@ impl Targets {
             }
             "worker" | "shared_worker" | "service_worker" => {
                 let web = url.starts_with("http") || url.starts_with("blob:") || url.starts_with("data:");
+                if web && !target_id.is_empty() && self.workers.get(&target_id).is_some_and(|s| *s != session) {
+                    // Already set up through another session: let this one go.
+                    cdp.send("Runtime.runIfWaitingForDebugger", json!({}), Some(&session));
+                    cdp.send("Target.detachFromTarget", json!({ "sessionId": session }), parent.as_deref());
+                    return;
+                }
+                if web && !target_id.is_empty() {
+                    self.workers.insert(target_id.clone(), session.clone());
+                }
                 tokio::spawn(async move {
                     let s = Some(session.as_str());
                     if web {
@@ -937,7 +966,13 @@ impl Targets {
                             json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
                             s,
                         )];
-                        replies.push(cdp.request("Runtime.evaluate", json!({ "expression": setup.worker_script, "silent": true }), s));
+                        // A shared or service worker answers this only once it runs; it runs the
+                        // script before its own (commands on a session are handled in order), so
+                        // only a dedicated worker is waited for.
+                        let script = cdp.request("Runtime.evaluate", json!({ "expression": setup.worker_script, "silent": true }), s);
+                        if kind == "worker" {
+                            replies.push(script);
+                        }
                         if let Some(ua) = &setup.ua
                             && kind != "worker"
                         {

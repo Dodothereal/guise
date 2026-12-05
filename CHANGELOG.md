@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.2.3
+
+From a third round of reviews.
+
+### Privacy
+
+- Audio read in the `complete` event of an `OfflineAudioContext` (as FingerprintJS reads it) now
+  carries the profile's noise; before, only the promise route did. So does audio passed through a
+  `ScriptProcessorNode`.
+- Encoding a fresh canvas twice gives the same image, as in a plain Chrome. Before, the first
+  encode differed from later ones, which FingerprintJS reports as an "unstable" canvas.
+- The screen is also set from the identity script, so frames from other sites (which the browser
+  doesn't let Guise reach directly) and tabs brought back from the last session report the
+  profile's screen too, never one smaller than its usable area.
+- Profiles that claim another operating system send well-formed languages: a plain list in
+  `navigator.languages`, and one weight per language in `Accept-Language`.
+- More pixel routes carry the noise: a part of a canvas of any size, translucent WebGL drawings,
+  WebGL 2 reads with their own row layout, pixel buffers read through any binding point or copied
+  into another buffer, and WebGPU buffers copied into another buffer.
+- Each profile's first window opens at a position of its own.
+- A Mac screen at pixel ratio 1 is given only sizes such screens have.
+- A data folder used only from the command line learns this computer's screen size itself (macOS and
+  Windows), so its profiles get screens of their own too. Settings saved by 0.2.1 or earlier are
+  updated so new profiles get one by default.
+
+### Fixed
+
+- Service workers start at once. Each start used to wait 10 seconds, because the browser attaches
+  a service worker several times and only answers its setup once it runs.
+- Deleting a proxy asks first, and names the profiles that would be left without one.
+- Dialog buttons are no longer faded out by the scroll edge; selecting a profile no longer moves
+  the table in narrower windows; names in right-to-left scripts stay intact when shortened.
+- The Columns menu says which chosen columns the window is too narrow for; group colours never
+  match the status colours exactly; the editor explains every screen choice and notes that Google
+  Chrome ignores `--load-extension`.
+- `guise launch` starts several profiles at once; `guise status` lists runs that ended in an
+  error; `guise list` keeps a stable order and reports files restored from their backups. A
+  migrated profile keeps its original file next to it. While a proxy is down the log notes it every
+  30 seconds instead of once per connection.
+
 ## 0.2.2
 
 - Each new profile reports a screen of its own: a common size at least as large as this computer's

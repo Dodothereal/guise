@@ -222,6 +222,58 @@ pub fn physical_memory_mb() -> u64 {
     })
 }
 
+/// This computer's main screen as browsers report it (logical pixels), with its pixel ratio, when
+/// the system can tell without a window (macOS and Windows).
+pub fn main_screen() -> Option<(u32, u32, f32)> {
+    #[cfg(target_os = "macos")]
+    {
+        #[repr(C)]
+        struct Rect {
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+        }
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGMainDisplayID() -> u32;
+            fn CGDisplayBounds(display: u32) -> Rect;
+            fn CGDisplayCopyDisplayMode(display: u32) -> *mut std::ffi::c_void;
+            fn CGDisplayModeGetPixelWidth(mode: *mut std::ffi::c_void) -> usize;
+            fn CGDisplayModeGetWidth(mode: *mut std::ffi::c_void) -> usize;
+            fn CGDisplayModeRelease(mode: *mut std::ffi::c_void);
+        }
+        let id = unsafe { CGMainDisplayID() };
+        let r = unsafe { CGDisplayBounds(id) };
+        let (w, h) = (r.w.round(), r.h.round());
+        let _ = (r.x, r.y);
+        if !(w >= 1.0 && h >= 1.0) {
+            return None;
+        }
+        let mut scale = 0.0f32;
+        let mode = unsafe { CGDisplayCopyDisplayMode(id) };
+        if !mode.is_null() {
+            let (px, pt) = unsafe { (CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetWidth(mode)) };
+            if px > 0 && pt > 0 {
+                scale = px as f32 / pt as f32;
+            }
+            unsafe { CGDisplayModeRelease(mode) };
+        }
+        Some((w as u32, h as u32, scale))
+    }
+    #[cfg(windows)]
+    {
+        // Not DPI-aware, so the system reports the size in the units the browser uses.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        if w > 0 && h > 0 { Some((w as u32, h as u32, 0.0)) } else { None }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
 /// Human-friendly byte size: `1.4 GB`.
 pub fn format_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];

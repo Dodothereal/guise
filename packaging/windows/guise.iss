@@ -1,4 +1,4 @@
-; Inno Setup script for the Guise installer. Build with: ISCC /DVersion=0.2.2 packaging\windows\guise.iss
+; Inno Setup script for the Guise installer. Build with: ISCC /DVersion=0.2.3 packaging\windows\guise.iss
 #ifndef Version
   #define Version "0.0.0"
 #endif

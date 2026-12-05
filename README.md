@@ -119,9 +119,13 @@ different devices. In plain terms:
   and (with proxies) IP address, time zone, language and location. The hardware a profile presents
   is a real machine: its core count is one its graphics model ships with.
 - **Shared with this computer** (as for any normal browser): installed fonts, the memory size, the
-  GPU's capabilities, and the browser's version. These are common to millions of people with the same machine, so they don't single you
-  out, but a site that sees two profiles **from the same IP address** has more to go on. Use a proxy
-  per profile for accounts that must never be linked.
+  GPU's capabilities, the keyboard layout, speech voices, system settings such as dark mode, and the
+  browser's version. These are common to everyone with the same kind of machine and setup, so they
+  don't single you out, but a site that sees two profiles **from the same IP address** has more to
+  go on. Use a proxy per profile for accounts that must never be linked.
+- **Noise changes hashes, not resemblance:** the canvas, WebGL and audio changes are tiny, so a site
+  that compares the images themselves loosely (or drops their lowest bit) still sees that two
+  profiles render like the same kind of machine. That is true of every noise-based protection.
 - **Detectable, not readable:** Guise works inside a standard Chrome, so a site that specifically
   looks for script-level changes can tell that something changed these values (as with privacy
   extensions). It still sees a different device per profile, not the real values.
@@ -137,13 +141,13 @@ Measured on an Apple M2 Mac (16 GB) with Chrome 158 and the release build:
 
 | | 14 profiles | 3,000 profiles |
 | --- | --- | --- |
-| Launch to first frame | 128–143 ms | 207–244 ms |
+| Launch to first frame | 128–203 ms (up to ~0.6 s on the first open after a restart) | 207–244 ms |
 | Manager memory (physical footprint) | 49 MB | 53 MB |
 | Manager CPU while idle (8 s) | 0.00–0.01 s | 0.00 s |
 
 | Starting profiles | |
 | --- | --- |
-| Click to browser ready | ~0.5 s (~1.2 s the first time on a new data folder) |
+| Click to browser ready | 0.3–0.5 s (~1.2–1.7 s the first time on a new data folder) |
 | Eight profiles at once | all running after 1.9 s |
 | Supervisor per running profile | ~3 MB physical footprint (8 MB resident) |
 

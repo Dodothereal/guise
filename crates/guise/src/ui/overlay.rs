@@ -129,7 +129,9 @@ pub fn dialog(ctx: &Context, id: Id, open: bool, origin: Option<Rect>, title: &s
             let used = ui.min_rect().height();
             let body_max = (max_h - space::S6 * 2.0 - used).max(96.0);
             // The area offers last frame's size; the minimum lets the body grow to what it needs
-            // (it only scrolls when the window is too short for it).
+            // (it only scrolls when the window is too short for it). No edge fades: the footer
+            // stays in view over the content, with a backdrop and divider of its own.
+            ui.spacing_mut().scroll.fade.strength = 0.0;
             egui::ScrollArea::vertical()
                 .id_salt(id.with("scroll"))
                 .max_height(body_max)

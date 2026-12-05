@@ -29,9 +29,10 @@ Usage:
       --os <host|windows|mac|linux>   operating system to present (default: this computer's)
       --url <url>                     open this page on start (repeatable)
       --group <name>                  put the profile in a group (created if needed)
-  guise launch <name|id> [--url <url>] start a profile (or bring it forward)
+  guise launch <name|id>... [--url <url>]
+                                      start profiles (or bring them forward)
   guise stop <name|id> | --all        stop running profiles
-  guise status [<name|id>]            show what is running
+  guise status [<name|id>]            show what is running, and runs that ended in an error
   guise tabs <name|id>                list the open tabs of a running profile
   guise delete <name|id> --yes        delete a profile and its browser data
   guise doctor                        check browsers, data folder and settings
@@ -141,6 +142,12 @@ pub fn run(cmd: &str, args: Args) -> i32 {
         "demo" => demo(&store),
         other => Err(format!("Unknown command \"{other}\".\n\n{HELP}")),
     };
+    // Files that had to be restored from their backups along the way.
+    if cmd != "doctor" {
+        for problem in store.take_problems() {
+            eprintln!("Warning: {problem}");
+        }
+    }
     match result {
         Ok(()) => 0,
         Err(e) => {
@@ -154,11 +161,13 @@ fn host_facts(store: &Store) -> fingerprint::HostFacts {
     let host = store.load_host().unwrap_or_default();
     let found = engine::discover(&[store.dir.engines_dir()]);
     let version = engine::choose(store.load_settings().default_engine.as_deref(), &found).and_then(|e| e.version);
-    fingerprint::HostFacts::new(Some(&host.gpu_renderer), version.as_deref().or(Some(host.engine_version.as_str())))
+    fingerprint::HostFacts::from_host(&host, version.as_deref())
 }
 
 fn list(store: &Store, json: bool) -> Result<(), String> {
-    let (profiles, damaged) = store.load_profiles_report();
+    let (mut profiles, damaged) = store.load_profiles_report();
+    // Oldest first; profiles made in the same second by name, then id, so the order never changes.
+    profiles.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
     let facts = if json { host_facts(store) } else { Default::default() };
     for id in &damaged {
         eprintln!(
@@ -272,9 +281,30 @@ fn create(store: &Store, rest: &[String]) -> Result<(), String> {
 
 fn launch(store: &Store, rest: &[String]) -> Result<(), String> {
     let pos = positional(rest);
-    let key = pos.first().ok_or("Which profile? guise launch <name|id>")?;
-    let p = find(store, key)?;
+    if pos.is_empty() {
+        return Err("Which profile? guise launch <name|id> [<name|id> ...]".into());
+    }
     let urls = values(rest, "--url");
+    if pos.len() == 1 {
+        return launch_one(store, &pos[0], &urls);
+    }
+    // Several at once: each starts on its own; every failure is reported.
+    let failed: Vec<String> = std::thread::scope(|s| {
+        let jobs: Vec<_> = pos.iter().map(|key| (key, s.spawn(|| launch_one(store, key, &urls)))).collect();
+        jobs.into_iter()
+            .filter_map(|(key, job)| match job.join() {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{key}: {e}")),
+                Err(_) => Some(format!("{key}: could not start")),
+            })
+            .collect()
+    });
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
+}
+
+fn launch_one(store: &Store, key: &str, urls: &[String]) -> Result<(), String> {
+    let p = find(store, key)?;
+    let urls = urls.to_vec();
     if store.is_running(&p.id) {
         let rt = rt();
         rt.block_on(async {
@@ -369,7 +399,12 @@ fn status(store: &Store, rest: &[String]) -> Result<(), String> {
     let pos = positional(rest);
     let profiles: Vec<Profile> = match pos.first() {
         Some(k) => vec![find(store, k)?],
-        None => store.load_profiles().into_iter().filter(|p| store.is_running(&p.id)).collect(),
+        // Running profiles, and stopped ones whose last run ended in an error (a crash, say).
+        None => store
+            .load_profiles()
+            .into_iter()
+            .filter(|p| store.is_running(&p.id) || supervisor::read_stats(&store.dir, &p.id).last_error.is_some())
+            .collect(),
     };
     if profiles.is_empty() {
         out!("Nothing is running.");

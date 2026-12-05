@@ -147,11 +147,12 @@ impl Palette {
             self.accent_for_tags(),
             self.info,
             self.merge,
-            self.ok,
-            self.warn,
-            self.danger,
-            mix(self.ok, self.info, 0.5),
-            mix(self.danger, self.merge, 0.5),
+            // Never the exact status colours, so a group's dot can't read as "Running" or "Failed".
+            mix(self.ok, self.info, 0.3),
+            mix(self.warn, self.ok, 0.2),
+            mix(self.danger, self.merge, 0.25),
+            mix(self.ok, self.info, 0.6),
+            mix(self.danger, self.warn, 0.5),
             mix(self.ok, self.warn, 0.55),
             self.text3,
         ]
@@ -314,8 +315,9 @@ pub fn apply_style(ctx: &egui::Context, p: &Palette) {
         s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = true;
         s.spacing.scroll.bar_inner_margin = 4.0;
-        // A clear fade where a list or dialog continues out of view.
-        s.spacing.scroll.fade = egui::style::ScrollFadeStyle { strength: 0.9, size: 28.0 };
+        // A light fade where a list continues out of view, never strong enough to make a control
+        // under it look disabled. (Dialogs have none: their buttons stay in view.)
+        s.spacing.scroll.fade = egui::style::ScrollFadeStyle { strength: 0.55, size: 24.0 };
         s.spacing.tooltip_width = 320.0;
         s.interaction.tooltip_delay = 0.35;
         s.interaction.selectable_labels = false;

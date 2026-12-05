@@ -86,6 +86,10 @@ pub fn build(profile: &Profile, settings: &Settings, program: &Path, user_data_d
             ScreenSetting::Real | ScreenSetting::Auto => crate::fingerprint::first_window_size(fp.seed),
         };
         args.push(format!("--window-size={w},{h}"));
+        if profile.window.position.is_none() {
+            let (x, y) = crate::fingerprint::first_window_position(fp.seed);
+            args.push(format!("--window-position={x},{y}"));
+        }
     }
     if let Some((x, y)) = profile.window.position {
         args.push(format!("--window-position={x},{y}"));
@@ -175,6 +179,16 @@ pub fn arg_problem(a: &str) -> Option<&'static str> {
         return Some("It would contradict the profile's identity.");
     }
     None
+}
+
+/// Advice about a switch that is passed on but may not do what is expected.
+pub fn arg_note(a: &str) -> Option<&'static str> {
+    match switch_name(a)?.as_str() {
+        "load-extension" | "disable-extensions-except" => Some(
+            "Google Chrome ignores it (since version 137). Install extensions from the Chrome Web Store, or load an unpacked one in chrome://extensions with Developer mode on; it stays installed in this profile. Chromium still accepts the switch.",
+        ),
+        _ => None,
+    }
 }
 
 fn has_window_placement(user_data_dir: &Path) -> bool {

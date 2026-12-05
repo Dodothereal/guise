@@ -154,7 +154,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     b_ui.spacing_mut().item_spacing.y = 0.0;
     let row_h = app.metrics.row - 4.0;
     let mut edit: Option<(String, Rect)> = None;
-    let mut delete: Option<String> = None;
+    let mut delete: Option<(String, Rect)> = None;
     let mut check: Option<(String, ProxyConfig)> = None;
     let mut copy: Option<String> = None;
     egui::ScrollArea::vertical().id_salt("proxy-table").auto_shrink([false, false]).show_rows(&mut b_ui, row_h, list.len(), |ui, range| {
@@ -353,8 +353,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                     copy = Some(guise_core::proxy::to_url(&sp.config));
                                 }
                                 menu_separator(ui);
-                                if menu_row(ui, Some("trash"), "Delete", None, None, false, Tone::Danger).clicked() {
-                                    delete = Some(sp.id.clone());
+                                if menu_row(ui, Some("trash"), "Delete\u{2026}", None, None, false, Tone::Danger).clicked() {
+                                    delete = Some((sp.id.clone(), more.rect));
                                 }
                             });
                         }
@@ -380,26 +380,35 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         app.toast(&ctx, Tone::Ok, "Copied", "The proxy address, with its credentials.");
     }
-    if let Some(sid) = delete {
-        let users: Vec<String> =
-            app.profiles.iter().filter(|x| matches!(&x.proxy, ProxySetting::Saved { id } if id == &sid)).map(|x| x.id.clone()).collect();
-        for pid in &users {
-            if let Some(mut prof) = app.profile(pid).cloned() {
-                prof.proxy = ProxySetting::Direct;
-                let _ = app.save_profile(prof);
-            }
-        }
-        app.proxies.retain(|s| s.id != sid);
-        app.save_proxies();
-        let ctx = ui.ctx().clone();
-        let body = if users.is_empty() {
-            String::new()
-        } else {
-            format!("{} profile{} now use{} no proxy.", users.len(), if users.len() == 1 { "" } else { "s" }, if users.len() == 1 { "s" } else { "" })
-        };
-        app.toast(&ctx, Tone::Ok, "Proxy deleted", body);
+    if let Some((sid, r)) = delete {
+        app.dialog = Some(Dialog::ConfirmDeleteProxy { id: sid, origin: Some(r) });
     }
     ui.allocate_rect(avail, Sense::hover());
+}
+
+/// How a saved proxy is named in titles: its label, or its address.
+pub fn proxy_name(sp: &SavedProxy) -> String {
+    if sp.label.trim().is_empty() { format!("{}:{}", sp.config.host, sp.config.port) } else { sp.label.trim().to_string() }
+}
+
+/// Delete a saved proxy; the profiles that used it are left without one.
+pub fn delete_proxy(app: &mut App, ctx: &egui::Context, sid: &str) {
+    let users: Vec<String> =
+        app.profiles.iter().filter(|x| matches!(&x.proxy, ProxySetting::Saved { id } if id == sid)).map(|x| x.id.clone()).collect();
+    for pid in &users {
+        if let Some(mut prof) = app.profile(pid).cloned() {
+            prof.proxy = ProxySetting::Direct;
+            let _ = app.save_profile(prof);
+        }
+    }
+    app.proxies.retain(|s| s.id != sid);
+    app.save_proxies();
+    let body = if users.is_empty() {
+        String::new()
+    } else {
+        format!("{} profile{} now use{} no proxy.", users.len(), if users.len() == 1 { "" } else { "s" }, if users.len() == 1 { "s" } else { "" })
+    };
+    app.toast(ctx, Tone::Ok, "Proxy deleted", body);
 }
 
 struct More;

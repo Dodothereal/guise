@@ -96,13 +96,39 @@ pub fn paint_text_clipped(ui: &Ui, pos: Pos2, anchor: Align2, text: &str, font: 
         painter.galley(r.min, galley, color);
         return w;
     }
-    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
-    job.wrap = egui::text::TextWrapping { max_width: max_w.max(8.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    let galley = painter.layout_job(job);
+    // Keep the start of the text (in reading order, so right-to-left names stay intact) and end it
+    // with an ellipsis: the longest start that fits, cut between whole characters.
+    let cuts: Vec<usize> = text.char_indices().map(|(i, _)| i).filter(|&i| i > 0 && clean_cut(text, i)).collect();
+    let shortened = |n: usize| -> String {
+        let end = if n == 0 { 0 } else { cuts[n - 1] };
+        format!("{}\u{2026}", text[..end].trim_end())
+    };
+    let (mut lo, mut hi) = (0usize, cuts.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if painter.layout_no_wrap(shortened(mid), font.clone(), color).size().x <= max_w { lo = mid } else { hi = mid - 1 }
+    }
+    let galley = painter.layout_no_wrap(shortened(lo), font, color);
     let r = anchor.anchor_size(pos, galley.size());
     let w = galley.size().x;
     painter.galley(r.min, galley, color);
     w
+}
+
+/// True if `text` can be cut at byte `i` without splitting a character from its marks, an emoji
+/// sequence, or a variation.
+fn clean_cut(text: &str, i: usize) -> bool {
+    let next = text[i..].chars().next();
+    let prev = text[..i].chars().next_back();
+    let joins = |c: char| {
+        matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}')
+            || ('\u{0300}'..='\u{036F}').contains(&c)
+            || ('\u{064B}'..='\u{065F}').contains(&c)
+            || c == '\u{0670}'
+            || ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
+            || ('\u{E0020}'..='\u{E007F}').contains(&c)
+    };
+    !(next.is_some_and(joins) || prev == Some('\u{200D}'))
 }
 
 pub fn label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32) -> Response {

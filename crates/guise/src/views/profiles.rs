@@ -116,19 +116,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             new.on_hover_text(format!("{}N", crate::platform::cmd_key()));
             ui.add_space(space::S2);
         }
-        let more = w::icon_button_sized(ui, "chevron-down", "More ways to create", height::MD, false);
-        let menu_id = Id::unique("create-menu");
-        w::menu(ui, menu_id, &more, 240.0, |ui| {
-            if menu_row(ui, Some("layers"), "Create several…", Some(&format!("{}⇧N", crate::platform::cmd_key())), None, false, Tone::Neutral)
-                .clicked()
-            {
-                app.dialog = Some(Dialog::bulk(app, Some(more.rect)));
-            }
-            if menu_row(ui, Some("download"), "Import proxies…", None, None, false, Tone::Neutral).clicked() {
-                app.dialog = Some(Dialog::import_proxies(Some(more.rect)));
-            }
-        });
-        ui.add_space(space::S2);
+        // It belongs to "New profile": with no profiles yet, the welcome card offers both.
+        if !app.profiles.is_empty() {
+            let more = w::icon_button_sized(ui, "chevron-down", "More ways to create", height::MD, false);
+            let menu_id = Id::unique("create-menu");
+            w::menu(ui, menu_id, &more, 240.0, |ui| {
+                if menu_row(ui, Some("layers"), "Create several…", Some(&format!("{}⇧N", crate::platform::cmd_key())), None, false, Tone::Neutral)
+                    .clicked()
+                {
+                    app.dialog = Some(Dialog::bulk(app, Some(more.rect)));
+                }
+                if menu_row(ui, Some("download"), "Import proxies…", None, None, false, Tone::Neutral).clicked() {
+                    app.dialog = Some(Dialog::import_proxies(Some(more.rect)));
+                }
+            });
+            ui.add_space(space::S2);
+        }
         let palette = ui.add(Button::ghost("").name("Find anything").icon("search"));
         if palette.clicked() {
             app.palette.toggle();
@@ -203,7 +206,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let (title, body, action) = if !q.is_empty() {
                 (format!("Nothing matches “{q}”"), "Search looks at names, tags, notes, groups and proxy hosts.".to_string(), "Clear search")
             } else if let Some(g) = &group_name {
-                (format!("{g} is empty"), "Create a profile here, or move profiles into this group from their menu.".to_string(), "New profile")
+                (format!("{g} is empty"), "Create a profile here, or select profiles and choose More, then Move to group.".to_string(), "New profile")
             } else {
                 ("No profiles here".to_string(), "Change the filter to see your other profiles.".to_string(), "Show all")
             };
@@ -301,9 +304,10 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
     let search_w = if one_row { (avail * 0.3).clamp(240.0, 320.0) } else { (avail - controls_w - space::S4).max(160.0) };
     if !app.selection.is_empty() {
         bulk_bar(app, ui);
-        // The bar is one row; keep the table where the two-row toolbar left it.
+        // The bar is one row; keep the table where the two-row toolbar left it (its second row,
+        // the gap above it, and the spacing after it).
         if !one_row {
-            ui.add_space(space::S2 + height::SM);
+            ui.add_space(space::S2 + height::SM + ui.spacing().item_spacing.y);
         }
         return;
     }
@@ -365,6 +369,30 @@ fn view_controls(app: &mut App, ui: &mut Ui) {
                 *v = !*v;
                 changed = true;
             }
+        }
+        // Say which chosen columns the window is too narrow for, instead of ticking them silently.
+        let width = ui.ctx().data(|d| d.get_temp::<f32>(Id::unique("profiles-table-width"))).unwrap_or(f32::MAX);
+        let c = &app.settings.columns;
+        let hidden: Vec<&str> = [
+            ("Group", c.group, 900.0),
+            ("Proxy", c.proxy, 760.0),
+            ("Identity", c.identity, 1060.0),
+            ("Tags", c.tags, 1180.0),
+            ("Last opened", c.last_opened, 680.0),
+            ("Created", c.created, 1240.0),
+        ]
+        .into_iter()
+        .filter(|(_, on, min)| *on && width <= *min)
+        .map(|(l, _, _)| l)
+        .collect();
+        if app.settings.layout == ProfilesLayout::Table && !hidden.is_empty() {
+            menu_separator(ui);
+            ui.add_space(space::S1);
+            ui.horizontal(|ui| {
+                ui.add_space(space::S2 + 2.0);
+                w::wrapped(ui, format!("Shown when the window is wider: {}.", hidden.join(", ")), theme::sans(font_size::SM), pal().text3);
+            });
+            ui.add_space(space::S1);
         }
         if changed {
             app.save_settings();
@@ -451,7 +479,8 @@ fn bulk_bar(app: &mut App, ui: &mut Ui) {
                 }
             }
             let group_rows = |app: &mut App, ui: &mut Ui, anchor: Rect| {
-                if menu_row(ui, None, "No group", None, None, false, Tone::Neutral).clicked() {
+                // An empty icon slot keeps it in line with the groups under it.
+                if menu_row(ui, Some(""), "No group", None, None, false, Tone::Neutral).clicked() {
                     move_to_group(app, &ids, None);
                 }
                 let groups: Vec<(String, String)> = app.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect();
@@ -577,6 +606,7 @@ fn table(app: &mut App, ui: &mut Ui, indices: &[usize]) {
     ui.painter().rect(card, cr(radius::R3), p.surface1, Stroke::new(1.0, p.line), StrokeKind::Inside);
     let inner = card.shrink2(vec2(space::S2, 0.0));
     let cols = columns(app, inner.width());
+    ui.ctx().data_mut(|d| d.insert_temp(Id::unique("profiles-table-width"), inner.width()));
 
     // Header.
     let header = Rect::from_min_size(inner.min, vec2(inner.width(), 40.0));

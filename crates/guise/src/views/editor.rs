@@ -911,6 +911,10 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
                 None => "A common size at least as large as this computer's screen, picked once the manager has seen it.".into(),
             },
         );
+    } else if mode == 1 {
+        ui.add_space(space::S1);
+        let real = app.facts.screen.map(|(sw, sh)| format!("Reports {sw} \u{d7} {sh}, ")).unwrap_or_else(|| "Reports ".into());
+        hint(ui, &format!("{real}the same as every other profile set to this computer's screen."));
     }
     if custom_screen {
         ui.add_space(space::S2);
@@ -924,6 +928,7 @@ fn identity(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
             ed.screen = current;
         }
         message(ui, ed.errors.get("screen"), "");
+        hint(ui, "Reported to sites, and set in the browser so CSS media queries agree. Keep it at least as large as this computer's screen.");
     }
     ui.add_space(space::S4);
     heading(ui, "Graphics");
@@ -1182,6 +1187,15 @@ fn advanced(app: &mut App, ui: &mut Ui, ed: &mut Editor) {
             if ignored.len() == 1 { "This switch will be left out" } else { "These switches will be left out" },
             &ignored.join("\n"),
         );
+    }
+    let notes: Vec<&str> = {
+        let mut v: Vec<&str> = ed.args.lines().map(str::trim).filter(|l| l.starts_with("--")).filter_map(guise_core::launch::arg_note).collect();
+        v.dedup();
+        v
+    };
+    for note in notes {
+        ui.add_space(space::S1);
+        w::callout(ui, Tone::Info, "info", "About this switch", note);
     }
     if !ed.is_new {
         ui.add_space(space::S5);

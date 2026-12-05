@@ -66,6 +66,7 @@ fn handle(stream: std::net::TcpStream, tx: mpsc::Sender<(String, Value)>) -> std
     let mut request_line = String::new();
     reader.read_line(&mut request_line)?;
     let mut length = 0usize;
+    let mut accept_language = String::new();
     loop {
         let mut line = String::new();
         reader.read_line(&mut line)?;
@@ -75,6 +76,9 @@ fn handle(stream: std::net::TcpStream, tx: mpsc::Sender<(String, Value)>) -> std
         if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             length = v.trim().parse().unwrap_or(0);
         }
+        if let Some(v) = line.to_ascii_lowercase().strip_prefix("accept-language:") {
+            accept_language = v.trim().to_string();
+        }
     }
     let mut stream = stream;
     let path = request_line.split_whitespace().nth(1).unwrap_or("/").to_string();
@@ -82,7 +86,8 @@ fn handle(stream: std::net::TcpStream, tx: mpsc::Sender<(String, Value)>) -> std
         let mut body = vec![0u8; length];
         reader.read_exact(&mut body)?;
         let tag = path.split("p=").nth(1).unwrap_or("").to_string();
-        if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+        if let Ok(mut v) = serde_json::from_slice::<Value>(&body) {
+            v["accept_language_header"] = Value::String(accept_language);
             let _ = tx.send((tag, v));
         }
         stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
@@ -154,7 +159,10 @@ fn identity_end_to_end() {
     a.fingerprint.screen = ScreenSetting::Auto;
     st.save_host(&HostInfo { screen_width: 1280, screen_height: 800, ..Default::default() }).unwrap();
     let want = fingerprint::pick_screen(a.fingerprint.seed, a.fingerprint.os, (1280, 800));
-    let b = profile("Beta", server.url("beta"), 0x0fed_cba9_8765_4321, 12);
+    let mut b = profile("Beta", server.url("beta"), 0x0fed_cba9_8765_4321, 12);
+    // Another OS with its own languages: the user agent override carries the language list.
+    b.fingerprint.os = OsChoice::Windows;
+    b.fingerprint.locale = LocaleSetting::Custom(vec!["de-DE".into(), "de".into(), "en".into()]);
     st.save_profile(&a).unwrap();
     st.save_profile(&b).unwrap();
 
@@ -177,7 +185,20 @@ fn identity_end_to_end() {
     assert_eq!(rb["screen_css"], true);
     assert_eq!(s(&ra, "tz"), "America/Sao_Paulo");
     assert!(s(&ra, "langs").starts_with("fr-FR"), "languages: {}", s(&ra, "langs"));
+    assert!(!s(&ra, "langs").contains(';'), "languages: {}", s(&ra, "langs"));
+    assert_eq!(s(&rb, "langs"), "de-DE,de,en", "languages with another OS");
+    assert_eq!(s(&rb, "accept_language_header"), "de-de,de;q=0.9,en;q=0.8", "Accept-Language with another OS");
     assert_eq!(s(&ra, "locale"), "fr-FR");
+    // A frame from another site reports the same screen as its page.
+    let screen4 = |v: &Value| s(v, "screen").split('x').take(4).collect::<Vec<_>>().join("x");
+    assert_eq!(s(&ra, "xo_frame_screen"), screen4(&ra), "cross-site frame screen");
+    assert_eq!(s(&rb, "xo_frame_screen"), screen4(&rb), "cross-site frame screen");
+    // Encoding a fresh canvas twice gives the same image; row layouts don't change a WebGL read.
+    assert_eq!(ra["canvas_double_encode"], true);
+    assert_eq!(rb["canvas_double_encode"], true);
+    if ra["webgl_rowlength"] != "n/a" && !s(&ra, "webgl_rowlength").starts_with("ERR") {
+        assert_eq!(ra["webgl_rowlength"], true, "webgl row length: {}", ra["webgl_rowlength"]);
+    }
     // Workers and iframes agree with their page.
     assert!(s(&ra, "worker").starts_with("6|4|America/Sao_Paulo|fr-FR"), "worker: {}", s(&ra, "worker"));
     assert_eq!(ra["iframe_hw"], 6);
@@ -215,7 +236,18 @@ fn identity_end_to_end() {
     assert_eq!(ra["canvas_unchanged"], true);
     // The two profiles measure differently. (Machines without a GPU, like CI runners, have no WebGL.)
     let unavailable = |v: &Value| v.as_str().is_some_and(|s| s.starts_with("ERR"));
-    for key in ["canvas", "canvas_pixels", "webgl_pixels", "audio", "rect", "measure_text", "videoframe", "audioworklet"] {
+    for key in [
+        "canvas",
+        "canvas_pixels",
+        "webgl_pixels",
+        "webgl_translucent",
+        "audio",
+        "audio_oncomplete",
+        "rect",
+        "measure_text",
+        "videoframe",
+        "audioworklet",
+    ] {
         if unavailable(&ra[key]) && unavailable(&rb[key]) && key.starts_with("webgl") {
             eprintln!("{key}: not available on this machine, skipped");
             continue;
@@ -228,7 +260,20 @@ fn identity_end_to_end() {
     let ha = start(&data, &a.id);
     let ra2 = server.wait("alpha", Duration::from_secs(90));
     stop(&data, &a.id, ha);
-    for key in ["canvas", "canvas_pixels", "webgl_pixels", "audio", "gpu", "rect", "measure_text", "hw", "videoframe", "audioworklet"] {
+    for key in [
+        "canvas",
+        "canvas_pixels",
+        "webgl_pixels",
+        "audio",
+        "audio_oncomplete",
+        "gpu",
+        "rect",
+        "measure_text",
+        "hw",
+        "videoframe",
+        "audioworklet",
+        "screen",
+    ] {
         assert_eq!(ra[key], ra2[key], "{key} should be stable across restarts");
     }
     // Profile B kept this computer's settings.

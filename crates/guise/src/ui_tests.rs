@@ -476,3 +476,52 @@ fn delete_counts_only_what_it_deletes() {
     assert!(h.query_by_label("Delete 1 profile").is_some(), "the button counts only the stopped profile");
     let _ = guise_core::util::remove_dir_all_retry(&root);
 }
+
+#[test]
+fn deleting_a_proxy_is_confirmed_and_names_its_profiles() {
+    let (st, root) = temp_store();
+    let proxy = SavedProxy {
+        id: store::new_id(),
+        label: "Office".into(),
+        config: ProxyConfig { kind: ProxyKind::Http, host: "10.0.0.9".into(), port: 8080, username: String::new(), password: String::new() },
+        created_at: 1_700_000_000,
+        last_check: None,
+    };
+    st.save_proxies(std::slice::from_ref(&proxy)).unwrap();
+    let mut user = add_profile(&st, "Seller");
+    user.proxy = ProxySetting::Saved { id: proxy.id.clone() };
+    st.save_profile(&user).unwrap();
+    let mut h = harness(&st);
+    h.get_by_role_and_label(Role::Tab, "Proxies").click();
+    h.run();
+    h.get_by_label("More actions").click();
+    h.run();
+    h.get_by_label("Delete…").click();
+    h.run();
+    assert_eq!(st.load_proxies().len(), 1, "nothing happens before confirming");
+    assert!(h.query_by_label("Delete Office?").is_some(), "the dialog names the proxy");
+    h.get_by_label("Delete proxy").click();
+    h.run();
+    assert!(st.load_proxies().is_empty());
+    assert_eq!(st.load_profile(&user.id).unwrap().proxy, ProxySetting::Direct);
+    let _ = guise_core::util::remove_dir_all_retry(&root);
+}
+
+#[test]
+fn selecting_a_profile_keeps_the_table_in_place() {
+    for size in [[720.0, 520.0], [1024.0, 680.0], [1280.0, 820.0]] {
+        let (st, root) = temp_store();
+        for n in ["One", "Two", "Three"] {
+            add_profile(&st, n);
+        }
+        let mut h = harness_sized(&st, size);
+        let row = |h: &Harness<'_, App>| h.get_by_label("Select Two").accesskit_node().bounding_box().expect("row").y0;
+        let before = row(&h);
+        h.get_by_label("Select Two").click();
+        h.run();
+        assert!(!h.state().selection.is_empty(), "selected");
+        let after = row(&h);
+        assert!((before - after).abs() < 0.5, "the table moved from {before} to {after} at {size:?}");
+        let _ = guise_core::util::remove_dir_all_retry(&root);
+    }
+}

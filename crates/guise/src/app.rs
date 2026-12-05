@@ -157,8 +157,7 @@ impl App {
             stats,
             groups,
             proxies,
-            facts: HostFacts::new(host.as_ref().map(|h| h.gpu_renderer.as_str()), host.as_ref().map(|h| h.engine_version.as_str()))
-                .with_screen(host.as_ref().map(|h| h.screen_width).unwrap_or(0), host.as_ref().map(|h| h.screen_height).unwrap_or(0)),
+            facts: host.as_ref().map(|h| HostFacts::from_host(h, None)).unwrap_or_else(|| HostFacts::new(None, None)),
             host,
             engines: Vec::new(),
             engines_loaded: false,
@@ -246,8 +245,8 @@ impl App {
         if let Some(v) = &version {
             guise_core::net::set_browser_version(v);
         }
-        let (sw, sh) = self.host.as_ref().map(|h| (h.screen_width, h.screen_height)).unwrap_or((0, 0));
-        self.facts = HostFacts::new(renderer.as_deref(), version.as_deref()).with_screen(sw, sh);
+        let (sw, sh, scale) = self.host.as_ref().map(|h| (h.screen_width, h.screen_height, h.device_pixel_ratio)).unwrap_or((0, 0, 0.0));
+        self.facts = HostFacts::new(renderer.as_deref(), version.as_deref()).with_screen(sw, sh).with_scale(scale);
         self.touch();
     }
 
@@ -884,10 +883,14 @@ impl eframe::App for App {
             // Profiles with a screen of their own pick one at least as large as this computer's.
             if let Some(size) = ctx.input(|i| i.viewport().monitor_size) {
                 let (w, h) = (size.x.round() as u32, size.y.round() as u32);
+                let scale = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(0.0);
                 let mut host = self.store.load_host().unwrap_or_default();
-                if w > 0 && h > 0 && (host.screen_width, host.screen_height) != (w, h) {
+                if w > 0 && h > 0 && ((host.screen_width, host.screen_height) != (w, h) || (scale > 0.0 && host.device_pixel_ratio != scale)) {
                     host.screen_width = w;
                     host.screen_height = h;
+                    if scale > 0.0 {
+                        host.device_pixel_ratio = scale;
+                    }
                     let _ = self.store.save_host(&host);
                     self.host = Some(host);
                     self.refresh_facts();

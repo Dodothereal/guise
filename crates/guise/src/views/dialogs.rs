@@ -16,6 +16,7 @@ pub enum Dialog {
     Welcome,
     NoBrowser,
     ConfirmDelete { ids: Vec<String>, origin: Option<Rect> },
+    ConfirmDeleteProxy { id: String, origin: Option<Rect> },
     ConfirmClear { id: String, kind: ClearKind, origin: Option<Rect> },
     ConfirmStop { ids: Vec<String> },
     Bulk(BulkDialog),
@@ -331,6 +332,48 @@ pub fn show(app: &mut App, ctx: &Context) {
                     };
                     if ui.add(Button::new(&label).kind(Kind::DangerSolid).icon("trash").enabled(deletable > 0)).clicked() {
                         app.delete_profiles(ctx, &ids2);
+                        done = true;
+                    }
+                    if ui.add(Button::new("Cancel")).clicked() {
+                        done = true;
+                    }
+                });
+            });
+        }
+        Dialog::ConfirmDeleteProxy { id: sid, origin } => {
+            let name = app.proxies.iter().find(|s| &s.id == sid).map(crate::views::proxies::proxy_name).unwrap_or_else(|| "this proxy".into());
+            let users: Vec<String> =
+                app.profiles.iter().filter(|x| matches!(&x.proxy, ProxySetting::Saved { id } if id == sid)).map(|x| x.name.clone()).collect();
+            let sid2 = sid.clone();
+            open = overlay::dialog(ctx, id, open, *origin, &format!("Delete {name}?"), 460.0, |ui| {
+                if users.is_empty() {
+                    body_text(ui, "No profile uses it. Its address and sign-in are removed from Guise.");
+                } else {
+                    let n = users.len();
+                    let names = if n <= 3 { users.join(", ") } else { format!("{}, and {} more", users[..2].join(", "), n - 2) };
+                    body_text(
+                        ui,
+                        &format!(
+                            "{n} profile{} use{} it: {names}. {} will connect without a proxy, from this computer's own IP address, the next time {} start{}.",
+                            if n == 1 { "" } else { "s" },
+                            if n == 1 { "s" } else { "" },
+                            if n == 1 { "It" } else { "They" },
+                            if n == 1 { "it" } else { "they" },
+                            if n == 1 { "s" } else { "" },
+                        ),
+                    );
+                    ui.add_space(space::S3);
+                    w::callout(
+                        ui,
+                        Tone::Warn,
+                        "alert",
+                        "Their sites will see your real location",
+                        "Give them another proxy in their editor first if that matters.",
+                    );
+                }
+                footer(ui, |ui| {
+                    if ui.add(Button::new("Delete proxy").kind(Kind::DangerSolid).icon("trash")).clicked() {
+                        crate::views::proxies::delete_proxy(app, ctx, &sid2);
                         done = true;
                     }
                     if ui.add(Button::new("Cancel")).clicked() {

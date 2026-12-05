@@ -555,9 +555,29 @@ impl GeoProvider {
     }
 }
 
+/// Current on-disk schema of `settings.json`.
+pub const SETTINGS_SCHEMA: u32 = 2;
+
+/// Bring settings written by an older version up to date. Returns true if anything changed.
+pub fn migrate_settings(s: &mut Settings) -> bool {
+    if s.schema >= SETTINGS_SCHEMA {
+        return false;
+    }
+    if s.schema < 2 {
+        // Before 0.2.2 new profiles shared this computer's screen by default; they now get one
+        // of their own.
+        s.new_profile.randomize_screen = true;
+    }
+    s.schema = SETTINGS_SCHEMA;
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    /// Missing in files written before 0.2.3, which reads as 0.
+    #[serde(default)]
+    pub schema: u32,
     pub theme: ThemePref,
     pub accent: AccentPref,
     pub density: Density,
@@ -612,6 +632,7 @@ impl Default for Settings {
             last_update_check: 0,
             show_onboarding: true,
             window_size: None,
+            schema: SETTINGS_SCHEMA,
         }
     }
 }

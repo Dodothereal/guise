@@ -117,7 +117,16 @@ pub fn screen_presets(os: OsChoice) -> &'static [(u32, u32)] {
 /// A screen of the profile's own: a common size for its system at least as large as this
 /// computer's `host` screen (so that a window never measures larger than its screen).
 pub fn pick_screen(seed: u64, os: OsChoice, host: (u32, u32)) -> (u32, u32) {
-    let fits: Vec<(u32, u32)> = screen_presets(os).iter().copied().filter(|(w, h)| *w >= host.0 && *h >= host.1).collect();
+    pick_screen_at(seed, os, host, 0.0)
+}
+
+/// The same, for a screen with device pixel ratio `scale` (0 if unknown). A Mac screen at ratio 1
+/// is an ordinary external display, so the sizes macOS offers only on Retina screens are left out.
+pub fn pick_screen_at(seed: u64, os: OsChoice, host: (u32, u32), scale: f32) -> (u32, u32) {
+    const RETINA_ONLY: &[(u32, u32)] = &[(1470, 956), (1512, 982), (1728, 1117), (1800, 1169), (2048, 1152), (2240, 1260), (3008, 1692)];
+    let standard = os.resolve() == OsChoice::Mac && scale > 0.0 && scale < 1.5;
+    let fits: Vec<(u32, u32)> =
+        screen_presets(os).iter().copied().filter(|(w, h)| *w >= host.0 && *h >= host.1).filter(|s| !(standard && RETINA_ONLY.contains(s))).collect();
     if fits.is_empty() {
         return host;
     }
@@ -129,7 +138,7 @@ pub fn resolve_screen(fp: &Fingerprint, host: &HostFacts) -> Option<(u32, u32)> 
     match fp.screen {
         ScreenSetting::Real => None,
         ScreenSetting::Custom { width, height } => Some((width, height)),
-        ScreenSetting::Auto => host.screen.map(|s| pick_screen(fp.seed, fp.os, s)),
+        ScreenSetting::Auto => host.screen.map(|s| pick_screen_at(fp.seed, fp.os, s, host.scale)),
     }
 }
 
@@ -142,8 +151,10 @@ pub struct HostFacts {
     pub memory_gb: f32,
     /// The browser's major version (0 if unknown).
     pub browser_major: u32,
-    /// This computer's screen in logical pixels, once the manager has seen it.
+    /// This computer's screen in logical pixels, once known.
     pub screen: Option<(u32, u32)>,
+    /// Its device pixel ratio (0 if unknown).
+    pub scale: f32,
 }
 
 impl HostFacts {
@@ -154,12 +165,26 @@ impl HostFacts {
             memory_gb: chrome_device_memory(crate::util::physical_memory_mb(), browser_major),
             browser_major,
             screen: None,
+            scale: 0.0,
         }
     }
 
     /// The same, with this computer's screen as recorded in `host.json`.
     pub fn with_screen(mut self, width: u32, height: u32) -> Self {
         self.screen = (width > 0 && height > 0).then_some((width, height));
+        self
+    }
+
+    /// Facts from what `host.json` recorded, for browser version `version` (or the recorded one).
+    pub fn from_host(host: &crate::model::HostInfo, version: Option<&str>) -> Self {
+        HostFacts::new(Some(&host.gpu_renderer), version.or(Some(host.engine_version.as_str())))
+            .with_screen(host.screen_width, host.screen_height)
+            .with_scale(host.device_pixel_ratio)
+    }
+
+    /// The same, with the screen's device pixel ratio.
+    pub fn with_scale(mut self, scale: f32) -> Self {
+        self.scale = if scale.is_finite() && scale > 0.0 { scale } else { 0.0 };
         self
     }
 }
@@ -380,6 +405,13 @@ pub fn first_window_size(seed: u64) -> (u32, u32) {
     (1120 + 20 * rng.below(15) as u32, 740 + 20 * rng.below(8) as u32)
 }
 
+/// Where a profile's very first window opens (later the browser remembers its windows), so that new
+/// profiles don't all start at the same spot.
+pub fn first_window_position(seed: u64) -> (u32, u32) {
+    let mut rng = SeedRng::new(seed, "window-position");
+    (24 + 8 * rng.below(20) as u32, 40 + 8 * rng.below(10) as u32)
+}
+
 /// The name the identity script runs under, as it appears in stack traces: an address like any
 /// extension's page script, different for every profile.
 pub fn source_name(seed: u64) -> String {
@@ -513,6 +545,7 @@ mod tests {
             memory_gb,
             browser_major: 158,
             screen: None,
+            scale: 0.0,
         }
     }
 

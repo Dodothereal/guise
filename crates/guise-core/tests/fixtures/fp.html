@@ -5,6 +5,11 @@
 <script>
 (async () => {
   const params = new URLSearchParams(location.search);
+  // Loaded as a frame from another site: report what it sees to the page and stop.
+  if (params.get('frame') === 'screen') {
+    parent.postMessage({ xoScreen: [screen.width, screen.height, screen.availWidth, screen.availHeight].join('x') }, '*');
+    return;
+  }
   const tag = params.get('p') || 'x';
   const sha = async (data) => {
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
@@ -63,6 +68,42 @@
     const comp = ctx.createDynamicsCompressor(); osc.connect(comp); comp.connect(ctx.destination); osc.start(0);
     const buf = await ctx.startRendering(); const ch = buf.getChannelData(0); let s = 0; for (let i = 4500; i < 5000; i++) s += Math.abs(ch[i]); return s.toString();
   });
+  // The "complete" event fires before the promise settles; FingerprintJS reads the audio there.
+  await safe('audio_oncomplete', () => new Promise((res) => {
+    const ctx = new OfflineAudioContext(1, 5000, 44100); const osc = ctx.createOscillator(); osc.type = 'triangle'; osc.frequency.value = 1000;
+    const comp = ctx.createDynamicsCompressor(); osc.connect(comp); comp.connect(ctx.destination); osc.start(0);
+    ctx.oncomplete = (e) => { const ch = e.renderedBuffer.getChannelData(0); let s = 0; for (let i = 4500; i < 5000; i++) s += Math.abs(ch[i]); res(s.toString()); };
+    ctx.startRendering();
+  }));
+  // Encoding a fresh canvas twice gives the same image (FingerprintJS checks this).
+  await safe('canvas_double_encode', () => { const [c] = drawCanvas(); return c.toDataURL() === c.toDataURL(); });
+  // A WebGL 2 read with a row length of its own agrees with a plain read.
+  await safe('webgl_rowlength', () => {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64; const gl = c.getContext('webgl2', { preserveDrawingBuffer: true });
+    if (!gl) return 'n/a';
+    gl.clearColor(0.2, 0.4, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST); gl.scissor(10, 10, 20, 30); gl.clearColor(0.9, 0.1, 0.3, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    const tight = new Uint8Array(64 * 64 * 4); gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, tight);
+    const L = 67; gl.pixelStorei(gl.PACK_ROW_LENGTH, L);
+    const wide = new Uint8Array(L * 64 * 4); gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, wide);
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+    for (let y = 0; y < 64; y++) for (let k = 0; k < 256; k++) if (wide[y * L * 4 + k] !== tight[y * 256 + k]) return 'differs at row ' + y;
+    return true;
+  });
+  // A translucent WebGL drawing gets the noise too.
+  await safe('webgl_translucent', async () => {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64; const gl = c.getContext('webgl', { preserveDrawingBuffer: true, premultipliedAlpha: false });
+    gl.clearColor(0.2, 0.4, 0.6, 0.5); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST); gl.scissor(10, 10, 20, 30); gl.clearColor(0.9, 0.1, 0.3, 0.7); gl.clear(gl.COLOR_BUFFER_BIT);
+    const px = new Uint8Array(64 * 64 * 4); gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, px); return sha(px);
+  });
+  // A frame from another site (its own process) sees the profile's screen too.
+  await safe('xo_frame_screen', () => new Promise((res) => {
+    const f = document.createElement('iframe');
+    f.src = 'http://localhost:' + location.port + '/fp.html?frame=screen';
+    const on = (e) => { if (e.data && e.data.xoScreen) { removeEventListener('message', on); res(e.data.xoScreen); } };
+    addEventListener('message', on);
+    document.body.appendChild(f);
+    setTimeout(() => res('timeout'), 8000);
+  }));
   await safe('native_getter', () => Function.prototype.toString.call(Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get));
   await safe('native_method', () => CanvasRenderingContext2D.prototype.getImageData.toString() + ' / ' + Function.prototype.toString.toString());
   await safe('getter_name', () => Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get.name);
