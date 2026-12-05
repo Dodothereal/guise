@@ -260,22 +260,14 @@ fn identity_end_to_end() {
     let ha = start(&data, &a.id);
     let ra2 = server.wait("alpha", Duration::from_secs(90));
     stop(&data, &a.id, ha);
-    for key in [
-        "canvas",
-        "canvas_pixels",
-        "webgl_pixels",
-        "audio",
-        "audio_oncomplete",
-        "gpu",
-        "rect",
-        "measure_text",
-        "hw",
-        "videoframe",
-        "audioworklet",
-        "screen",
-    ] {
+    for key in
+        ["canvas", "canvas_pixels", "webgl_pixels", "audio", "audio_oncomplete", "gpu", "rect", "measure_text", "hw", "videoframe", "audioworklet"]
+    {
         assert_eq!(ra[key], ra2[key], "{key} should be stable across restarts");
     }
+    // The screen too (its size, usable area and depth; the window itself may be sized differently).
+    let screen5 = |v: &Value| s(v, "screen").split('x').take(5).collect::<Vec<_>>().join("x");
+    assert_eq!(screen5(&ra), screen5(&ra2), "the screen should be stable across restarts");
     // Profile B kept this computer's settings.
     assert_ne!(s(&rb, "tz"), "America/Sao_Paulo");
     let _ = guise_core::util::remove_dir_all_retry(&root);
